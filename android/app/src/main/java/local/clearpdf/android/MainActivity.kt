@@ -1,6 +1,7 @@
 package local.clearpdf.android
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
@@ -16,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,10 +43,13 @@ import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -72,13 +77,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.material3.AssistChip
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -147,6 +152,48 @@ private fun queryDisplayName(context: Context, uri: Uri): String {
         if (c.moveToFirst()) return c.getString(0) ?: "document.pdf"
     }
     return "document.pdf"
+}
+
+private fun openSavedPdf(context: Context, uri: Uri) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/pdf")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(Intent.createChooser(intent, "Open PDF"))
+    } catch (_: Exception) {
+    }
+}
+
+private fun shareSavedPdf(context: Context, uri: Uri) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(Intent.createChooser(intent, "Share PDF"))
+    } catch (_: Exception) {
+    }
+}
+
+@Composable
+private fun SavedPdfBar(uri: Uri?) {
+    if (uri == null) return
+    val ctx = LocalContext.current
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { openSavedPdf(ctx, uri) }, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("View PDF")
+        }
+        OutlinedButton(onClick = { shareSavedPdf(ctx, uri) }, modifier = Modifier.weight(1f)) {
+            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Share")
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -250,6 +297,7 @@ private fun OrganizeScreen() {
     var stripMeta by remember { mutableStateOf(true) }
     var exportOnlySelected by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
 
     val pickPdfs = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -274,6 +322,7 @@ private fun OrganizeScreen() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { PdfEngine.buildOrganizedPdf(ctx, target, outUri, stripMeta) }
+                lastSavedUri = outUri
                 status = "Exported ${target.size} page(s) locally."
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
@@ -289,7 +338,7 @@ private fun OrganizeScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { pickPdfs.launch(arrayOf("application/pdf")) }) { Text("+ Add PDFs") }
             if (pages.isNotEmpty()) {
-                OutlinedButton(onClick = { pages.clear(); status = null }) { Text("Clear") }
+                OutlinedButton(onClick = { pages.clear(); status = null; lastSavedUri = null }) { Text("Clear") }
             }
         }
 
@@ -297,6 +346,7 @@ private fun OrganizeScreen() {
             Spacer(Modifier.height(6.dp))
             Text(it, color = EmeraldAccent, fontSize = 13.sp)
         }
+        SavedPdfBar(lastSavedUri)
 
         if (pages.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -374,6 +424,7 @@ private fun RedactScreen() {
     var draftEnd by remember { mutableStateOf<Offset?>(null) }
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
     var status by remember { mutableStateOf<String?>(null) }
+    var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
 
     val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -383,6 +434,7 @@ private fun RedactScreen() {
             numPages = n
             pageIdx = 0
             boxesByPage = emptyMap()
+            lastSavedUri = null
             status = "Drag finger across sensitive text to draw black redaction boxes."
         }
     }
@@ -398,6 +450,7 @@ private fun RedactScreen() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { PdfEngine.applyTrueRedactions(ctx, src, boxesByPage, outUri, true) }
+                lastSavedUri = outUri
                 status = "Saved redacted PDF (redacted pages permanently pixel-burned)."
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
@@ -429,6 +482,7 @@ private fun RedactScreen() {
             Spacer(Modifier.height(6.dp))
             Text(it, color = EmeraldAccent, fontSize = 13.sp)
         }
+        SavedPdfBar(lastSavedUri)
 
         if (pdfUri != null && previewBmp != null) {
             Spacer(Modifier.height(8.dp))
@@ -501,7 +555,7 @@ private fun RedactScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Sign & Fill
+// 3. Sign & Fill (with live PDF preview + tap-to-place)
 // ---------------------------------------------------------------------------
 @Composable
 private fun SignScreen() {
@@ -510,14 +564,17 @@ private fun SignScreen() {
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var numPages by remember { mutableIntStateOf(0) }
     var pageIdx by remember { mutableIntStateOf(0) }
+    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
     val strokes = remember { mutableStateListOf<List<Offset>>() }
     var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var padSize by remember { mutableStateOf(IntSize(1, 1)) }
+    var previewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var posX by remember { mutableFloatStateOf(0.28f) }
     var posY by remember { mutableFloatStateOf(0.72f) }
     var sigWidth by remember { mutableFloatStateOf(0.35f) }
     var extraText by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
     var status by remember { mutableStateOf<String?>(null) }
+    var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
 
     val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -525,8 +582,14 @@ private fun SignScreen() {
             numPages = withContext(Dispatchers.IO) { PdfEngine.getPageCount(ctx, uri) }
             pdfUri = uri
             pageIdx = 0
-            status = "Loaded PDF ($numPages pages). Draw your signature below."
+            lastSavedUri = null
+            status = "Tap anywhere on the page preview below to move your signature."
         }
+    }
+
+    LaunchedEffect(pdfUri, pageIdx) {
+        val uri = pdfUri ?: return@LaunchedEffect
+        previewBmp = withContext(Dispatchers.IO) { PdfEngine.renderPageBitmap(ctx, uri, pageIdx, 900) }
     }
 
     fun renderSignatureBitmap(): Bitmap? {
@@ -562,7 +625,8 @@ private fun SignScreen() {
                     PdfEngine.applySignatureToPage(ctx, src, pageIdx, sigBmp, posX, posY, sigWidth, extraText, outUri)
                 }
                 sigBmp?.recycle()
-                status = "Saved signed PDF locally."
+                lastSavedUri = outUri
+                status = "Saved signed PDF locally!"
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             }
@@ -571,7 +635,7 @@ private fun SignScreen() {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text("Sign & Fill", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Draw with your finger and flatten directly onto any PDF page.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text("Open a PDF, draw your signature, and tap anywhere on the page to place it.", color = Color(0xFF94A3B8), fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -587,6 +651,69 @@ private fun SignScreen() {
             Spacer(Modifier.height(6.dp))
             Text(it, color = EmeraldAccent, fontSize = 13.sp)
         }
+        SavedPdfBar(lastSavedUri)
+
+        // Live PDF preview with signature placement overlay
+        if (pdfUri != null && previewBmp != null) {
+            Spacer(Modifier.height(10.dp))
+            val bmp = previewBmp!!
+            val aspect = bmp.width.toFloat() / max(1, bmp.height)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspect)
+                    .border(1.dp, EmeraldAccent, RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(6.dp))
+                    .onSizeChanged { previewSize = it }
+                    .pointerInput(sigWidth) {
+                        detectTapGestures { tap ->
+                            if (previewSize.width > 0 && previewSize.height > 0) {
+                                posX = ((tap.x / previewSize.width) - sigWidth / 2f).coerceIn(0.02f, max(0.02f, 0.98f - sigWidth))
+                                posY = ((tap.y / previewSize.height) - 0.05f).coerceIn(0.02f, 0.86f)
+                            }
+                        }
+                    }
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "PDF preview",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.FillBounds
+                )
+                Canvas(Modifier.fillMaxSize()) {
+                    val boxW = sigWidth * size.width
+                    val boxH = boxW * (220f / 640f)
+                    val boxX = (posX * size.width).coerceIn(0f, max(0f, size.width - boxW))
+                    val boxY = (posY * size.height).coerceIn(0f, max(0f, size.height - boxH))
+
+                    drawRect(
+                        color = Color(0x2210B981),
+                        topLeft = Offset(boxX, boxY),
+                        size = Size(boxW, boxH),
+                    )
+                    drawRect(
+                        color = EmeraldAccent,
+                        topLeft = Offset(boxX, boxY),
+                        size = Size(boxW, boxH),
+                        style = Stroke(width = 3f)
+                    )
+
+                    if (padSize.width > 1 && padSize.height > 1) {
+                        val sx = boxW / padSize.width
+                        val sy = boxH / padSize.height
+                        val all = strokes + listOf(currentStroke)
+                        for (st in all) {
+                            if (st.size < 2) continue
+                            val path = Path().apply {
+                                moveTo(boxX + st.first().x * sx, boxY + st.first().y * sy)
+                                st.drop(1).forEach { lineTo(boxX + it.x * sx, boxY + it.y * sy) }
+                            }
+                            drawPath(path, color = Color(0xFF0F172A), style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        }
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.height(10.dp))
         Text("Signature Pad (draw here):", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
@@ -595,7 +722,7 @@ private fun SignScreen() {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(160.dp)
+                .height(150.dp)
                 .background(Color.White, RoundedCornerShape(10.dp))
                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
                 .onSizeChanged { padSize = it }
@@ -640,19 +767,19 @@ private fun SignScreen() {
         )
 
         Spacer(Modifier.height(8.dp))
-        Text("Horizontal Position (${(posX * 100).toInt()}%)", fontSize = 12.sp)
-        Slider(value = posX, onValueChange = { posX = it }, valueRange = 0.05f..0.75f)
-        Text("Vertical Position (${(posY * 100).toInt()}%)", fontSize = 12.sp)
-        Slider(value = posY, onValueChange = { posY = it }, valueRange = 0.05f..0.85f)
         Text("Signature Width (${(sigWidth * 100).toInt()}%)", fontSize = 12.sp)
         Slider(value = sigWidth, onValueChange = { sigWidth = it }, valueRange = 0.15f..0.65f)
+        Text("Fine-Tune X (${(posX * 100).toInt()}%) / Y (${(posY * 100).toInt()}%)", fontSize = 12.sp)
+        Slider(value = posX, onValueChange = { posX = it }, valueRange = 0.02f..0.75f)
+        Slider(value = posY, onValueChange = { posY = it }, valueRange = 0.02f..0.86f)
 
+        val ready = pdfUri != null && (strokes.isNotEmpty() || extraText.isNotBlank())
         Button(
-            enabled = pdfUri != null && (strokes.isNotEmpty() || extraText.isNotBlank()),
+            enabled = ready,
             onClick = { saveSigned.launch("clearpdf-signed.pdf") },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Flatten & Save Signed PDF")
+            Text(if (pdfUri == null) "Open a PDF Above First" else "Flatten & Save Signed PDF")
         }
     }
 }
@@ -666,14 +793,16 @@ private fun CompressCleanScreen() {
     val scope = rememberCoroutineScope()
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var audit by remember { mutableStateOf<PdfMetadataAudit?>(null) }
-    var actionMode by remember { mutableStateOf("strip") } // strip | small | balanced
+    var actionMode by remember { mutableStateOf("strip") }
     var status by remember { mutableStateOf<String?>(null) }
+    var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
 
     val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             try {
                 pdfUri = uri
+                lastSavedUri = null
                 audit = withContext(Dispatchers.IO) { PdfEngine.readMetadata(ctx, uri) }
                 status = null
             } catch (e: Exception) {
@@ -694,6 +823,7 @@ private fun CompressCleanScreen() {
                         else -> PdfEngine.stripMetadataOnly(ctx, src, outUri)
                     }
                 }
+                lastSavedUri = outUri
                 status = "Saved! ${PdfEngine.formatBytes(oldSz)} → ${PdfEngine.formatBytes(newSz)}"
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
@@ -743,11 +873,12 @@ private fun CompressCleanScreen() {
             Spacer(Modifier.height(10.dp))
             Text(it, color = EmeraldAccent, fontWeight = FontWeight.SemiBold)
         }
+        SavedPdfBar(lastSavedUri)
     }
 }
 
 // ---------------------------------------------------------------------------
-// 5. Scan / Camera to PDF
+// 5. Scan / Camera to PDF (with EXIF auto-upright + live scan thumbnail)
 // ---------------------------------------------------------------------------
 @Composable
 private fun ScanScreen() {
@@ -756,12 +887,13 @@ private fun ScanScreen() {
     val scans = remember { mutableStateListOf<ScanPageItem>() }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
 
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = pendingCameraUri
         if (ok && uri != null) {
             scans.add(ScanPageItem(UUID.randomUUID().toString(), uri))
-            status = "Captured scan #${scans.size}."
+            status = "Captured scan #${scans.size} (auto-oriented upright)."
         }
     }
 
@@ -775,7 +907,8 @@ private fun ScanScreen() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { PdfEngine.buildPdfFromScans(ctx, scans.toList(), outUri) }
-                status = "Exported ${scans.size}-page scanned PDF!"
+                lastSavedUri = outUri
+                status = "Exported ${scans.size}-page upright PDF!"
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             }
@@ -792,7 +925,7 @@ private fun ScanScreen() {
 
     Column(Modifier.fillMaxSize()) {
         Text("Scan / Camera to PDF", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Snap receipts or handouts offline with Document B&W whitening.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text("Snap receipts or handouts offline—auto-oriented upright with Document B&W whitening.", color = Color(0xFF94A3B8), fontSize = 13.sp)
         Spacer(Modifier.height(10.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -810,13 +943,33 @@ private fun ScanScreen() {
             Spacer(Modifier.height(6.dp))
             Text(it, color = EmeraldAccent, fontSize = 13.sp)
         }
+        SavedPdfBar(lastSavedUri)
 
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
             itemsIndexed(scans, key = { _, s -> s.id }) { idx, scan ->
+                var thumb by remember(scan.id, scan.filter, scan.rotation) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(scan.id, scan.filter, scan.rotation) {
+                    thumb = withContext(Dispatchers.IO) {
+                        PdfEngine.processScanBitmap(ctx, scan.uri, scan.filter, scan.rotation, 420)
+                    }
+                }
+
                 Card(colors = CardDefaults.cardColors(containerColor = SlateSurface2)) {
                     Column(Modifier.padding(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            thumb?.let { t ->
+                                Image(
+                                    bitmap = t.asImageBitmap(),
+                                    contentDescription = "Scan preview",
+                                    modifier = Modifier
+                                        .size(width = 56.dp, height = 74.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(6.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Spacer(Modifier.width(10.dp))
+                            }
                             Text("Page #${idx + 1} · Rot ${scan.rotation}°", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             IconButton(onClick = { scans[idx] = scan.copy(rotation = (scan.rotation + 90) % 360) }) {
                                 Icon(Icons.Default.RotateRight, contentDescription = "Rotate")
@@ -825,6 +978,7 @@ private fun ScanScreen() {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFEF4444))
                             }
                         }
+                        Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ScanFilter.entries.forEach { f ->
                                 FilterChip(

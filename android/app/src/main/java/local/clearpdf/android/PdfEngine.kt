@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.exifinterface.media.ExifInterface
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
@@ -183,11 +184,12 @@ object PdfEngine {
                                     continue
                                 }
 
-                                val srcBox = srcDoc.getPage(pageIndex).mediaBox
                                 renderer.openPage(pageIndex).use { rPage ->
+                                    val pageW = rPage.width.toFloat()
+                                    val pageH = rPage.height.toFloat()
                                     val scale = 2.4f
-                                    val w = max(1, (rPage.width * scale).roundToInt())
-                                    val h = max(1, (rPage.height * scale).roundToInt())
+                                    val w = max(1, (pageW * scale).roundToInt())
+                                    val h = max(1, (pageH * scale).roundToInt())
                                     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                     val canvas = Canvas(bmp)
                                     canvas.drawColor(Color.WHITE)
@@ -203,11 +205,11 @@ object PdfEngine {
                                         )
                                     }
 
-                                    val pdPage = PDPage(PDRectangle(srcBox.width, srcBox.height))
+                                    val pdPage = PDPage(PDRectangle(pageW, pageH))
                                     outDoc.addPage(pdPage)
                                     val pdImage = LosslessFactory.createFromImage(outDoc, bmp)
                                     PDPageContentStream(outDoc, pdPage).use { cs ->
-                                        cs.drawImage(pdImage, 0f, 0f, srcBox.width, srcBox.height)
+                                        cs.drawImage(pdImage, 0f, 0f, pageW, pageH)
                                     }
                                     bmp.recycle()
                                 }
@@ -227,6 +229,7 @@ object PdfEngine {
 
     /**
      * Flatten a finger-drawn signature bitmap and optional date/note text onto a specific page.
+     * Uses PdfRenderer's visual page dimensions so rotated pages always stay upright.
      */
     fun applySignatureToPage(
         context: Context,
@@ -255,39 +258,45 @@ object PdfEngine {
                                     continue
                                 }
 
-                                val srcBox = srcDoc.getPage(i).mediaBox
                                 renderer.openPage(i).use { rPage ->
+                                    val pageW = rPage.width.toFloat()
+                                    val pageH = rPage.height.toFloat()
                                     val scale = 2.4f
-                                    val w = max(1, (rPage.width * scale).roundToInt())
-                                    val h = max(1, (rPage.height * scale).roundToInt())
+                                    val w = max(1, (pageW * scale).roundToInt())
+                                    val h = max(1, (pageH * scale).roundToInt())
                                     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                     val canvas = Canvas(bmp)
                                     canvas.drawColor(Color.WHITE)
                                     rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
 
+                                    var sigBottomPx = normY * h
                                     if (signatureBitmap != null) {
                                         val drawW = max(24, (normWidth * w).roundToInt())
                                         val aspect = signatureBitmap.height.toFloat() / max(1, signatureBitmap.width)
                                         val drawH = max(16, (drawW * aspect).roundToInt())
+                                        val drawX = (normX * w).coerceIn(0f, max(0f, (w - drawW).toFloat()))
+                                        val drawY = (normY * h).coerceIn(0f, max(0f, (h - drawH).toFloat()))
                                         val scaled = Bitmap.createScaledBitmap(signatureBitmap, drawW, drawH, true)
-                                        canvas.drawBitmap(scaled, normX * w, normY * h, null)
+                                        canvas.drawBitmap(scaled, drawX, drawY, null)
                                         scaled.recycle()
+                                        sigBottomPx = drawY + drawH
                                     }
 
                                     if (extraText.isNotBlank()) {
                                         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                             color = Color.parseColor("#0F172A")
-                                            textSize = w * 0.025f
+                                            textSize = w * 0.026f
                                         }
-                                        val textY = min(h - 24f, (normY + 0.13f) * h)
-                                        canvas.drawText(extraText.trim(), normX * w, textY, textPaint)
+                                        val textX = (normX * w).coerceIn(12f, max(12f, w - 40f))
+                                        val textY = min(h - 20f, sigBottomPx + textPaint.textSize * 1.15f)
+                                        canvas.drawText(extraText.trim(), textX, textY, textPaint)
                                     }
 
-                                    val pdPage = PDPage(PDRectangle(srcBox.width, srcBox.height))
+                                    val pdPage = PDPage(PDRectangle(pageW, pageH))
                                     outDoc.addPage(pdPage)
                                     val pdImage = JPEGFactory.createFromImage(outDoc, bmp, 0.92f)
                                     PDPageContentStream(outDoc, pdPage).use { cs ->
-                                        cs.drawImage(pdImage, 0f, 0f, srcBox.width, srcBox.height)
+                                        cs.drawImage(pdImage, 0f, 0f, pageW, pageH)
                                     }
                                     bmp.recycle()
                                 }
@@ -375,20 +384,21 @@ object PdfEngine {
                     ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                         PdfRenderer(pfd).use { renderer ->
                             for (i in 0 until src.numberOfPages) {
-                                val srcBox = src.getPage(i).mediaBox
                                 renderer.openPage(i).use { rPage ->
-                                    val w = max(1, (rPage.width * scale).roundToInt())
-                                    val h = max(1, (rPage.height * scale).roundToInt())
+                                    val pageW = rPage.width.toFloat()
+                                    val pageH = rPage.height.toFloat()
+                                    val w = max(1, (pageW * scale).roundToInt())
+                                    val h = max(1, (pageH * scale).roundToInt())
                                     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                     val canvas = Canvas(bmp)
                                     canvas.drawColor(Color.WHITE)
                                     rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
 
-                                    val pdPage = PDPage(PDRectangle(srcBox.width, srcBox.height))
+                                    val pdPage = PDPage(PDRectangle(pageW, pageH))
                                     dst.addPage(pdPage)
                                     val pdImg = JPEGFactory.createFromImage(dst, bmp, jpegQuality)
                                     PDPageContentStream(dst, pdPage).use { cs ->
-                                        cs.drawImage(pdImg, 0f, 0f, srcBox.width, srcBox.height)
+                                        cs.drawImage(pdImg, 0f, 0f, pageW, pageH)
                                     }
                                     bmp.recycle()
                                 }
@@ -410,6 +420,22 @@ object PdfEngine {
         }
     }
 
+    private fun readExifRotationDegrees(context: Context, uri: Uri): Int {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     fun processScanBitmap(
         context: Context,
         uri: Uri,
@@ -417,15 +443,17 @@ object PdfEngine {
         rotation: Int,
         maxDimension: Int = 1800,
     ): Bitmap? {
+        val exifRot = readExifRotationDegrees(context, uri)
         val raw = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it)
         } ?: return null
 
         val maxSide = max(raw.width, raw.height)
         val downScale = if (maxSide > maxDimension) maxDimension.toFloat() / maxSide else 1f
+        val totalRotation = (exifRot + rotation) % 360
         val matrix = Matrix().apply {
             if (downScale < 1f) postScale(downScale, downScale)
-            if (rotation % 360 != 0) postRotate(rotation.toFloat())
+            if (totalRotation != 0) postRotate(totalRotation.toFloat())
         }
         val transformed = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
         if (transformed !== raw) raw.recycle()
