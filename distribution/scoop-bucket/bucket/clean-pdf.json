@@ -1,0 +1,37 @@
+{
+  "version": "1.0.0",
+  "description": "100% browser-free, zero-WebView, zero-network PDF studio for organizing, true pixel-burn redacting, signing, stripping metadata, compressing, and scanning.",
+  "homepage": "https://noanchors.org/clean-pdf.html",
+  "license": {
+    "identifier": "MIT",
+    "url": "https://github.com/alliancewinescorp-png/clean-pdf/blob/main/LICENSE"
+  },
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/alliancewinescorp-png/clean-pdf/releases/download/v1.0.0/ClearPDF-Windows.exe",
+      "hash": "F93D33E1EEAF6940C366DDC250FEEFE494593A395B2F8A29A2B4290F87D0D46E"
+    }
+  },
+  "bin": [
+    [
+      "ClearPDF-Windows.exe",
+      "cleanpdf"
+    ]
+  ],
+  "shortcuts": [
+    [
+      "ClearPDF-Windows.exe",
+      "Clean PDF"
+    ]
+  ],
+  "checkver": {
+    "github": "https://github.com/alliancewinescorp-png/clean-pdf"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/alliancewinescorp-png/clean-pdf/releases/download/v$version/ClearPDF-Windows.exe"
+      }
+    }
+  }
+}

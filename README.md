@@ -13,6 +13,21 @@ Free, 100% browser-free, zero-WebView, zero-network **Windows 10 / 11 (x64)** an
 
 ---
 
+## Install via Package Manager (Windows)
+
+### Scoop (Live Now)
+```powershell
+scoop bucket add noanchors https://github.com/alliancewinescorp-png/scoop-noanchors
+scoop install noanchors/clean-pdf
+```
+
+### Winget (Windows Package Manager)
+```powershell
+winget install NoAnchors.CleanPDF
+```
+
+---
+
 ## Why Clean PDF?
 
 Almost every "free" PDF utility or mobile document scanner uploads private tax returns, IDs, leases, and receipts to remote servers, embeds watermarks, or forces accounts and subscriptions. Even browser-based tools remain exposed to third-party browser extensions and browser telemetry.
@@ -36,17 +51,17 @@ Clean PDF eliminates the browser and the internet completely:
 
 ---
 
-## Downloads & Integrity Verification
+## Downloads & Integrity Verification (`v1.0.0`)
 
-| File | Platform | SHA-256 |
-|---|---|---|
-| `ClearPDF.exe` (25.68 MB portable) | Windows 10 / 11 (x64) | `DF009D2262EC7C71625839A58D9B315D59F1F6F7AAC1B9CE0252444D7EC7EB4A` |
-| `ClearPDF-Android.apk` | Android 8.0+ (API 26+) | Built automatically from source via [GitHub Actions](.github/workflows/build-release.yml) |
+| File | Platform | Size | SHA-256 |
+|---|---|---|---|
+| [`ClearPDF-Windows.exe`](https://github.com/alliancewinescorp-png/clean-pdf/releases/download/v1.0.0/ClearPDF-Windows.exe) | Windows 10 / 11 (x64) | 23.64 MB | `F93D33E1EEAF6940C366DDC250FEEFE494593A395B2F8A29A2B4290F87D0D46E` |
+| [`ClearPDF-Android.apk`](https://github.com/alliancewinescorp-png/clean-pdf/releases/download/v1.0.0/ClearPDF-Android.apk) | Android 8.0+ (API 26+) | 23.67 MB | `E251C35B44B47F4B689AA61CA691C5819F44D9D4F5888A23C3E30FC6727C3B31` |
 
 Verify the Windows executable in PowerShell:
 
 ```powershell
-Get-FileHash "$env:USERPROFILE\Downloads\ClearPDF.exe" -Algorithm SHA256
+Get-FileHash "$env:USERPROFILE\Downloads\ClearPDF-Windows.exe" -Algorithm SHA256
 ```
 
 ---
@@ -57,7 +72,7 @@ You never have to take our word for it:
 
 - **Windows:**
   - Click **`● Zero-Network Proof`** inside the app for a live runtime import check.
-  - Block `ClearPDF.exe` completely in Windows Defender Firewall — every tool continues working at 100%.
+  - Block `ClearPDF-Windows.exe` completely in Windows Defender Firewall — every tool continues working at 100%.
   - Run `pytest` inside `desktop/` to execute `test_zero_network_imports_in_app_code` and `test_true_redaction_destroys_selectable_text_and_burns_black_pixels`.
 - **Android:**
   - Inspect [`android/app/src/main/AndroidManifest.xml`](android/app/src/main/AndroidManifest.xml): `android.permission.INTERNET` is intentionally absent and `android:allowBackup="false"` disables Google Cloud Backup.
