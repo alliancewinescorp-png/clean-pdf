@@ -4,9 +4,13 @@
 
 Free, 100% browser-free, zero-WebView, zero-network **Windows 10 / 11 (x64)** and **Android** PDF & document studio built by **No Anchors** — for organizing, true 200-DPI pixel-burn redaction, signing, metadata removal, compression, and scanning documents completely offline.
 
+[![Watch Clean PDF Official Overview on YouTube](assets/clean-pdf-youtube-thumbnail.png)](https://youtu.be/iPDQSztuomw)
+
+> ▶ **[Watch the Official Overview Video on YouTube](https://youtu.be/iPDQSztuomw)**
+
 - **Website:** https://noanchors.org/clean-pdf.html
 - **More Free No Anchors Apps:** https://noanchors.org/apps.html
-- **Latest Downloads:** [GitHub Releases](https://github.com/alliancewinescorp-png/clean-pdf/releases/latest)
+- **Latest Downloads (Windows `.exe` + Android `.apk`):** [GitHub Releases](https://github.com/alliancewinescorp-png/clean-pdf/releases/latest)
 - **Direct Cloudflare R2 Mirror:**
   - Portable Windows Executable: `https://pub-24c46d6c9db448eeb06ad797ed36818e.r2.dev/ClearPDF.exe`
 - **Cost:** `$0` forever — no subscriptions, no accounts, no ads, no cookies, no browser extensions, no telemetry, zero network access.
@@ -45,20 +49,20 @@ Clean PDF eliminates the browser and the internet completely:
 
 1. **Organize, Merge & Split** — Combine multiple PDFs, reorder pages, rotate 90°, delete unwanted pages, or extract selected pages into a clean new PDF.
 2. **True 200-DPI Pixel-Burn Redact** — Draw boxes over SSNs, account numbers, or addresses. Redacted pages are flattened at high DPI with solid black burned directly into the pixels — physically destroying the underlying selectable text layer while keeping unredacted pages as crisp vectors.
-3. **Sign & Fill** — Draw signatures (mouse or finger) or generate typed signatures, stamp dates and text, reposition/resize, and flatten directly onto any PDF page.
+3. **Sign & Fill** — Draw signatures (mouse or finger) or generate typed signatures, tap directly on the live page preview to position, stamp dates/text, and flatten directly onto any PDF page.
 4. **Compress & Clean Metadata** — Inspect hidden PDF metadata (`Title`, `Author`, `Creator`, `Producer`, timestamps), strip metadata losslessly in one click, or compress bulky scanned PDFs with before/after size reporting.
-5. **Scan / Photos to PDF** — Capture documents with your Android camera or desktop images, apply adaptive **Document B&W** paper-whitening (removes gray shadows and sharpens ink), boost contrast, rotate, trim margins, and export clean multi-page A4 / Letter / Auto PDFs.
+5. **Scan / Photos to PDF** — Capture documents with your Android camera (auto-oriented upright via EXIF) or desktop images, apply adaptive **Document B&W** paper-whitening (removes gray shadows and sharpens ink), boost contrast, rotate, trim margins, and export clean multi-page A4 / Letter / Auto PDFs.
 
 ---
 
-## Downloads & Integrity Verification (`v1.0.0`)
+## Direct Downloads (Always Latest Release)
 
-| File | Platform | Size | SHA-256 |
-|---|---|---|---|
-| [`ClearPDF-Windows.exe`](https://github.com/alliancewinescorp-png/clean-pdf/releases/download/v1.0.0/ClearPDF-Windows.exe) | Windows 10 / 11 (x64) | 23.64 MB | `F93D33E1EEAF6940C366DDC250FEEFE494593A395B2F8A29A2B4290F87D0D46E` |
-| [`ClearPDF-Android.apk`](https://github.com/alliancewinescorp-png/clean-pdf/releases/download/v1.0.0/ClearPDF-Android.apk) | Android 8.0+ (API 26+) | 23.67 MB | `E251C35B44B47F4B689AA61CA691C5819F44D9D4F5888A23C3E30FC6727C3B31` |
+| File | Platform | Download |
+|---|---|---|
+| `ClearPDF-Windows.exe` | Windows 10 / 11 (x64 portable) | [Download Latest Windows `.exe`](https://github.com/alliancewinescorp-png/clean-pdf/releases/latest/download/ClearPDF-Windows.exe) |
+| `ClearPDF-Android.apk` | Android 8.0+ (API 26+, zero `INTERNET` permission) | [Download Latest Android `.apk`](https://github.com/alliancewinescorp-png/clean-pdf/releases/latest/download/ClearPDF-Android.apk) |
 
-Verify the Windows executable in PowerShell:
+Verify any downloaded file's SHA-256 in PowerShell:
 
 ```powershell
 Get-FileHash "$env:USERPROFILE\Downloads\ClearPDF-Windows.exe" -Algorithm SHA256
