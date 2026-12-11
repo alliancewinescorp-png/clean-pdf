@@ -1,0 +1,25 @@
+# Python / Desktop
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+desktop/build/
+desktop/dist/
+desktop/*.spec
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.keystore
+*.jks
+
+# Secrets & Personal Notes
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

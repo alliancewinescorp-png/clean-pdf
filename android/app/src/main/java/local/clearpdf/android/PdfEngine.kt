@@ -1,0 +1,559 @@
+package local.clearpdf.android
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Calendar
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class OrganizedPageSpec(
+    val id: String,
+    val sourceUri: Uri,
+    val sourceName: String,
+    val pageIndex: Int,
+    val rotation: Int = 0,
+    val selected: Boolean = false,
+)
+
+data class RedactionBox(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+)
+
+data class PdfMetadataAudit(
+    val title: String,
+    val author: String,
+    val subject: String,
+    val keywords: String,
+    val creator: String,
+    val producer: String,
+    val pageCount: Int,
+    val fileSize: Long,
+)
+
+enum class ScanFilter(val label: String) {
+    DOCUMENT_BW("Document B&W"),
+    BOOST("Boost"),
+    GRAYSCALE("Grayscale"),
+    ORIGINAL("Original"),
+}
+
+data class ScanPageItem(
+    val id: String,
+    val uri: Uri,
+    val filter: ScanFilter = ScanFilter.DOCUMENT_BW,
+    val rotation: Int = 0,
+)
+
+object PdfEngine {
+    @Volatile
+    private var initialized = false
+
+    fun init(context: Context) {
+        if (!initialized) {
+            PDFBoxResourceLoader.init(context.applicationContext)
+            initialized = true
+        }
+    }
+
+    fun formatBytes(bytes: Long): String = when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
+        else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+    }
+
+    fun getPageCount(context: Context, uri: Uri): Int {
+        init(context)
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            PDDocument.load(stream).use { doc ->
+                return doc.numberOfPages
+            }
+        }
+        return 0
+    }
+
+    fun renderPageBitmap(context: Context, uri: Uri, pageIndex: Int, targetWidth: Int = 900): Bitmap? {
+        val temp = copyUriToTempFile(context, uri, "render_preview.pdf") ?: return null
+        return try {
+            ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    if (pageIndex !in 0 until renderer.pageCount) return null
+                    renderer.openPage(pageIndex).use { page ->
+                        val scale = targetWidth.toFloat() / max(1, page.width)
+                        val w = max(1, (page.width * scale).roundToInt())
+                        val h = max(1, (page.height * scale).roundToInt())
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bmp)
+                        canvas.drawColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+                }
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    fun buildOrganizedPdf(
+        context: Context,
+        pages: List<OrganizedPageSpec>,
+        outputUri: Uri,
+        stripMetadata: Boolean = true,
+    ) {
+        init(context)
+        require(pages.isNotEmpty()) { "Select at least one page." }
+
+        val opened = mutableMapOf<Uri, PDDocument>()
+        val outDoc = PDDocument()
+        try {
+            for (spec in pages) {
+                val src = opened.getOrPut(spec.sourceUri) {
+                    context.contentResolver.openInputStream(spec.sourceUri)
+                        ?.use { PDDocument.load(it) }
+                        ?: error("Unable to open ${spec.sourceName}")
+                }
+                val imported = outDoc.importPage(src.getPage(spec.pageIndex))
+                if (spec.rotation % 360 != 0) {
+                    imported.rotation = (imported.rotation + spec.rotation) % 360
+                }
+            }
+            if (stripMetadata) clearMetadata(outDoc)
+            context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                outDoc.save(out)
+            } ?: error("Cannot open output file.")
+        } finally {
+            outDoc.close()
+            opened.values.forEach { it.close() }
+        }
+    }
+
+    /**
+     * True Pixel-Burn Redaction:
+     * Redacted pages are rasterized via Android's native PdfRenderer at high DPI,
+     * solid black rectangles are drawn directly onto the pixel buffer, and the
+     * flattened page replaces the original page—permanently destroying hidden text.
+     */
+    fun applyTrueRedactions(
+        context: Context,
+        sourceUri: Uri,
+        redactionsByPage: Map<Int, List<RedactionBox>>,
+        outputUri: Uri,
+        stripMetadata: Boolean = true,
+    ) {
+        init(context)
+        val tempFile = copyUriToTempFile(context, sourceUri, "redact_src.pdf")
+            ?: error("Could not read source PDF")
+
+        try {
+            PDDocument.load(tempFile).use { srcDoc ->
+                PDDocument().use { outDoc ->
+                    ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PdfRenderer(pfd).use { renderer ->
+                            val paint = Paint().apply {
+                                color = Color.BLACK
+                                style = Paint.Style.FILL
+                            }
+
+                            for (pageIndex in 0 until srcDoc.numberOfPages) {
+                                val boxes = redactionsByPage[pageIndex].orEmpty()
+                                if (boxes.isEmpty()) {
+                                    outDoc.importPage(srcDoc.getPage(pageIndex))
+                                    continue
+                                }
+
+                                val srcBox = srcDoc.getPage(pageIndex).mediaBox
+                                renderer.openPage(pageIndex).use { rPage ->
+                                    val scale = 2.4f
+                                    val w = max(1, (rPage.width * scale).roundToInt())
+                                    val h = max(1, (rPage.height * scale).roundToInt())
+                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                    val canvas = Canvas(bmp)
+                                    canvas.drawColor(Color.WHITE)
+                                    rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+
+                                    for (box in boxes) {
+                                        canvas.drawRect(
+                                            box.x * w,
+                                            box.y * h,
+                                            (box.x + box.width) * w,
+                                            (box.y + box.height) * h,
+                                            paint
+                                        )
+                                    }
+
+                                    val pdPage = PDPage(PDRectangle(srcBox.width, srcBox.height))
+                                    outDoc.addPage(pdPage)
+                                    val pdImage = LosslessFactory.createFromImage(outDoc, bmp)
+                                    PDPageContentStream(outDoc, pdPage).use { cs ->
+                                        cs.drawImage(pdImage, 0f, 0f, srcBox.width, srcBox.height)
+                                    }
+                                    bmp.recycle()
+                                }
+                            }
+                        }
+                    }
+
+                    if (stripMetadata) clearMetadata(outDoc)
+                    context.contentResolver.openOutputStream(outputUri)?.use { outDoc.save(it) }
+                        ?: error("Cannot write output PDF")
+                }
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    /**
+     * Flatten a finger-drawn signature bitmap and optional date/note text onto a specific page.
+     */
+    fun applySignatureToPage(
+        context: Context,
+        sourceUri: Uri,
+        pageIndex: Int,
+        signatureBitmap: Bitmap?,
+        normX: Float,
+        normY: Float,
+        normWidth: Float,
+        extraText: String,
+        outputUri: Uri,
+        stripMetadata: Boolean = false,
+    ) {
+        init(context)
+        val tempFile = copyUriToTempFile(context, sourceUri, "sign_src.pdf")
+            ?: error("Could not read source PDF")
+
+        try {
+            PDDocument.load(tempFile).use { srcDoc ->
+                PDDocument().use { outDoc ->
+                    ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PdfRenderer(pfd).use { renderer ->
+                            for (i in 0 until srcDoc.numberOfPages) {
+                                if (i != pageIndex) {
+                                    outDoc.importPage(srcDoc.getPage(i))
+                                    continue
+                                }
+
+                                val srcBox = srcDoc.getPage(i).mediaBox
+                                renderer.openPage(i).use { rPage ->
+                                    val scale = 2.4f
+                                    val w = max(1, (rPage.width * scale).roundToInt())
+                                    val h = max(1, (rPage.height * scale).roundToInt())
+                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                    val canvas = Canvas(bmp)
+                                    canvas.drawColor(Color.WHITE)
+                                    rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+
+                                    if (signatureBitmap != null) {
+                                        val drawW = max(24, (normWidth * w).roundToInt())
+                                        val aspect = signatureBitmap.height.toFloat() / max(1, signatureBitmap.width)
+                                        val drawH = max(16, (drawW * aspect).roundToInt())
+                                        val scaled = Bitmap.createScaledBitmap(signatureBitmap, drawW, drawH, true)
+                                        canvas.drawBitmap(scaled, normX * w, normY * h, null)
+                                        scaled.recycle()
+                                    }
+
+                                    if (extraText.isNotBlank()) {
+                                        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                            color = Color.parseColor("#0F172A")
+                                            textSize = w * 0.025f
+                                        }
+                                        val textY = min(h - 24f, (normY + 0.13f) * h)
+                                        canvas.drawText(extraText.trim(), normX * w, textY, textPaint)
+                                    }
+
+                                    val pdPage = PDPage(PDRectangle(srcBox.width, srcBox.height))
+                                    outDoc.addPage(pdPage)
+                                    val pdImage = JPEGFactory.createFromImage(outDoc, bmp, 0.92f)
+                                    PDPageContentStream(outDoc, pdPage).use { cs ->
+                                        cs.drawImage(pdImage, 0f, 0f, srcBox.width, srcBox.height)
+                                    }
+                                    bmp.recycle()
+                                }
+                            }
+                        }
+                    }
+
+                    if (stripMetadata) clearMetadata(outDoc)
+                    context.contentResolver.openOutputStream(outputUri)?.use { outDoc.save(it) }
+                        ?: error("Cannot write signed PDF")
+                }
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    fun readMetadata(context: Context, uri: Uri): PdfMetadataAudit {
+        init(context)
+        val temp = copyUriToTempFile(context, uri, "meta_probe.pdf")
+            ?: error("Could not read PDF")
+        val size = temp.length()
+        return try {
+            PDDocument.load(temp).use { doc ->
+                val info = doc.documentInformation
+                PdfMetadataAudit(
+                    title = info.title.orEmpty(),
+                    author = info.author.orEmpty(),
+                    subject = info.subject.orEmpty(),
+                    keywords = info.keywords.orEmpty(),
+                    creator = info.creator.orEmpty(),
+                    producer = info.producer.orEmpty(),
+                    pageCount = doc.numberOfPages,
+                    fileSize = size,
+                )
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    fun stripMetadataOnly(context: Context, sourceUri: Uri, outputUri: Uri): Pair<Long, Long> {
+        init(context)
+        val temp = copyUriToTempFile(context, sourceUri, "strip_src.pdf")
+            ?: error("Could not read PDF")
+        val origSize = temp.length()
+        val outTmp = File(context.cacheDir, "strip_out.pdf")
+        return try {
+            PDDocument.load(temp).use { src ->
+                PDDocument().use { dst ->
+                    for (i in 0 until src.numberOfPages) {
+                        dst.importPage(src.getPage(i))
+                    }
+                    clearMetadata(dst)
+                    dst.save(outTmp)
+                }
+            }
+            val newSize = outTmp.length()
+            context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                outTmp.inputStream().use { it.copyTo(out) }
+            } ?: error("Cannot write cleaned PDF")
+            origSize to newSize
+        } finally {
+            temp.delete()
+            outTmp.delete()
+        }
+    }
+
+    fun compressPdf(
+        context: Context,
+        sourceUri: Uri,
+        outputUri: Uri,
+        scale: Float,
+        jpegQuality: Float,
+        stripMetadata: Boolean = true,
+    ): Pair<Long, Long> {
+        init(context)
+        val temp = copyUriToTempFile(context, sourceUri, "comp_src.pdf")
+            ?: error("Could not read PDF")
+        val origSize = temp.length()
+        val outTmp = File(context.cacheDir, "comp_out.pdf")
+        return try {
+            PDDocument.load(temp).use { src ->
+                PDDocument().use { dst ->
+                    ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PdfRenderer(pfd).use { renderer ->
+                            for (i in 0 until src.numberOfPages) {
+                                val srcBox = src.getPage(i).mediaBox
+                                renderer.openPage(i).use { rPage ->
+                                    val w = max(1, (rPage.width * scale).roundToInt())
+                                    val h = max(1, (rPage.height * scale).roundToInt())
+                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                    val canvas = Canvas(bmp)
+                                    canvas.drawColor(Color.WHITE)
+                                    rPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+
+                                    val pdPage = PDPage(PDRectangle(srcBox.width, srcBox.height))
+                                    dst.addPage(pdPage)
+                                    val pdImg = JPEGFactory.createFromImage(dst, bmp, jpegQuality)
+                                    PDPageContentStream(dst, pdPage).use { cs ->
+                                        cs.drawImage(pdImg, 0f, 0f, srcBox.width, srcBox.height)
+                                    }
+                                    bmp.recycle()
+                                }
+                            }
+                        }
+                    }
+                    if (stripMetadata) clearMetadata(dst)
+                    dst.save(outTmp)
+                }
+            }
+            val newSize = outTmp.length()
+            context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                outTmp.inputStream().use { it.copyTo(out) }
+            } ?: error("Cannot write compressed PDF")
+            origSize to newSize
+        } finally {
+            temp.delete()
+            outTmp.delete()
+        }
+    }
+
+    fun processScanBitmap(
+        context: Context,
+        uri: Uri,
+        filter: ScanFilter,
+        rotation: Int,
+        maxDimension: Int = 1800,
+    ): Bitmap? {
+        val raw = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it)
+        } ?: return null
+
+        val maxSide = max(raw.width, raw.height)
+        val downScale = if (maxSide > maxDimension) maxDimension.toFloat() / maxSide else 1f
+        val matrix = Matrix().apply {
+            if (downScale < 1f) postScale(downScale, downScale)
+            if (rotation % 360 != 0) postRotate(rotation.toFloat())
+        }
+        val transformed = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (transformed !== raw) raw.recycle()
+
+        if (filter == ScanFilter.ORIGINAL) return transformed
+
+        val w = transformed.width
+        val h = transformed.height
+        val pixels = IntArray(w * h)
+        transformed.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        when (filter) {
+            ScanFilter.GRAYSCALE -> {
+                for (i in pixels.indices) {
+                    val c = pixels[i]
+                    val lum = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)).roundToInt().coerceIn(0, 255)
+                    pixels[i] = Color.rgb(lum, lum, lum)
+                }
+            }
+            ScanFilter.BOOST -> {
+                for (i in pixels.indices) {
+                    val c = pixels[i]
+                    val r = ((Color.red(c) - 128) * 1.32f + 140f).roundToInt().coerceIn(0, 255)
+                    val g = ((Color.green(c) - 128) * 1.32f + 140f).roundToInt().coerceIn(0, 255)
+                    val b = ((Color.blue(c) - 128) * 1.32f + 140f).roundToInt().coerceIn(0, 255)
+                    pixels[i] = Color.rgb(r, g, b)
+                }
+            }
+            ScanFilter.DOCUMENT_BW -> {
+                val hist = IntArray(256)
+                for (c in pixels) {
+                    val lum = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)).roundToInt().coerceIn(0, 255)
+                    hist[lum]++
+                }
+                var acc = 0
+                var whitePoint = 220
+                val threshold = (pixels.size * 0.78f).roundToInt()
+                for (v in 0..255) {
+                    acc += hist[v]
+                    if (acc >= threshold) {
+                        whitePoint = max(120, v)
+                        break
+                    }
+                }
+                val blackPoint = (whitePoint * 0.42f).roundToInt()
+                val span = max(1, whitePoint - blackPoint).toFloat()
+
+                for (i in pixels.indices) {
+                    val c = pixels[i]
+                    val lum = 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
+                    val norm = ((lum - blackPoint) / span).coerceIn(0f, 1f)
+                    val curved = if (norm < 0.5f) 2f * norm * norm else 1f - ((-2f * norm + 2f) * (-2f * norm + 2f)) / 2f
+                    val out = (curved * 255f).roundToInt().coerceIn(0, 255)
+                    pixels[i] = Color.rgb(out, out, out)
+                }
+            }
+            ScanFilter.ORIGINAL -> Unit
+        }
+
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        transformed.recycle()
+        return result
+    }
+
+    fun buildPdfFromScans(
+        context: Context,
+        scans: List<ScanPageItem>,
+        outputUri: Uri,
+    ) {
+        init(context)
+        require(scans.isNotEmpty()) { "Capture or add at least one photo first." }
+
+        PDDocument().use { doc ->
+            for (item in scans) {
+                val bmp = processScanBitmap(context, item.uri, item.filter, item.rotation, 1900) ?: continue
+                val isLandscape = bmp.width > bmp.height
+                val pageW = if (isLandscape) PDRectangle.A4.height else PDRectangle.A4.width
+                val pageH = if (isLandscape) PDRectangle.A4.width else PDRectangle.A4.height
+                val page = PDPage(PDRectangle(pageW, pageH))
+                doc.addPage(page)
+
+                val margin = 24f
+                val maxW = pageW - margin * 2
+                val maxH = pageH - margin * 2
+                val fitScale = min(maxW / bmp.width, maxH / bmp.height)
+                val drawW = bmp.width * fitScale
+                val drawH = bmp.height * fitScale
+
+                val pdImage = JPEGFactory.createFromImage(doc, bmp, 0.88f)
+                PDPageContentStream(doc, page).use { cs ->
+                    cs.drawImage(pdImage, (pageW - drawW) / 2f, (pageH - drawH) / 2f, drawW, drawH)
+                }
+                bmp.recycle()
+            }
+
+            clearMetadata(doc)
+            context.contentResolver.openOutputStream(outputUri)?.use { doc.save(it) }
+                ?: error("Cannot write scanned PDF")
+        }
+    }
+
+    private fun clearMetadata(doc: PDDocument) {
+        val empty = PDDocumentInformation().apply {
+            title = ""
+            author = ""
+            subject = ""
+            keywords = ""
+            creator = ""
+            producer = ""
+            val epoch = Calendar.getInstance().apply { timeInMillis = 0L }
+            creationDate = epoch
+            modificationDate = epoch
+        }
+        doc.documentInformation = empty
+        doc.documentCatalog.metadata = null
+    }
+
+    private fun copyUriToTempFile(context: Context, uri: Uri, name: String): File? {
+        val target = File(context.cacheDir, name)
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output -> input.copyTo(output) }
+            } ?: return null
+            target
+        } catch (_: Exception) {
+            target.delete()
+            null
+        }
+    }
+}

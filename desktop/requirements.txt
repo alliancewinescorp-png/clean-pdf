@@ -1,0 +1,5 @@
+pypdf>=5.4.0
+pypdfium2>=4.30.0
+pillow>=11.1.0
+pytest>=8.3.0
+pyinstaller>=6.12.0
