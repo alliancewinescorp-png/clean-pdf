@@ -8,6 +8,7 @@ All PDF reading/writing uses local pypdf, pypdfium2 (PDFium), and Pillow.
 from __future__ import annotations
 
 import io
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,22 @@ from typing import Callable
 import pypdfium2 as pdfium
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 from pypdf import PdfReader, PdfWriter
+from pypdf.constants import UserAccessPermissions
+
+from .security import (
+    VERIFICATION_META_KEY,
+    LegalSignConfig,
+    LegalSignResult,
+    build_signed_manifest_entry,
+    compute_overall_doc_digest,
+    compute_page_hashes_from_writer,
+    generate_document_password,
+    load_id_document_images,
+    load_or_create_signer_identity,
+    read_verification_manifest,
+    render_verification_certificate_pages,
+    utc_now_iso,
+)
 
 
 @dataclass
@@ -24,6 +41,7 @@ class OrganizedPage:
     page_index: int  # 0-based
     rotation: int = 0  # 0 | 90 | 180 | 270
     selected: bool = False
+    password: str | None = None
 
 
 @dataclass
@@ -90,14 +108,37 @@ def format_bytes(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.2f} MB"
 
 
-def get_page_count(pdf_path: str) -> int:
+def is_pdf_encrypted(pdf_path: str) -> bool:
+    """Return True if the PDF requires a password to open."""
     reader = PdfReader(pdf_path)
+    if not reader.is_encrypted:
+        return False
+    # Some PDFs have an empty user password (permissions-only lock)
+    try:
+        return reader.decrypt("") == 0
+    except Exception:
+        return True
+
+
+def open_pdf_reader(pdf_path: str, password: str | None = None) -> PdfReader:
+    """Open a PDF with PdfReader, decrypting with password if encrypted."""
+    reader = PdfReader(pdf_path)
+    if reader.is_encrypted:
+        pw = password if password is not None else ""
+        res = reader.decrypt(pw)
+        if res == 0:
+            raise ValueError("Password required or incorrect password for this PDF.")
+    return reader
+
+
+def get_page_count(pdf_path: str, password: str | None = None) -> int:
+    reader = open_pdf_reader(pdf_path, password=password)
     return len(reader.pages)
 
 
-def render_page_image(pdf_path: str, page_index: int, dpi: int = 150) -> Image.Image:
+def render_page_image(pdf_path: str, page_index: int, dpi: int = 150, password: str | None = None) -> Image.Image:
     """Render a 0-based PDF page to an RGB Pillow Image via local PDFium."""
-    doc = pdfium.PdfDocument(pdf_path)
+    doc = pdfium.PdfDocument(pdf_path, password=password)
     try:
         page = doc[page_index]
         scale = dpi / 72.0
@@ -115,8 +156,8 @@ def render_page_image(pdf_path: str, page_index: int, dpi: int = 150) -> Image.I
         doc.close()
 
 
-def render_thumbnails(pdf_path: str, max_width: int = 160) -> list[Image.Image]:
-    doc = pdfium.PdfDocument(pdf_path)
+def render_thumbnails(pdf_path: str, max_width: int = 160, password: str | None = None) -> list[Image.Image]:
+    doc = pdfium.PdfDocument(pdf_path, password=password)
     thumbs: list[Image.Image] = []
     try:
         for i in range(len(doc)):
@@ -128,6 +169,57 @@ def render_thumbnails(pdf_path: str, max_width: int = 160) -> list[Image.Image]:
         return thumbs
     finally:
         doc.close()
+
+
+def _encrypt_writer(
+    writer: PdfWriter,
+    recipient_password: str,
+    owner_password: str | None = None,
+    allow_printing: bool = True,
+) -> tuple[str, str]:
+    """Apply AES-256 encryption with Recipient (open) PW and Provider/Owner lock PW."""
+    user_pw = recipient_password
+    owner_pw = owner_password.strip() if owner_password and owner_password.strip() else generate_document_password()
+    if owner_pw == user_pw:
+        owner_pw = generate_document_password()
+    perms = (
+        UserAccessPermissions.PRINT | UserAccessPermissions.PRINT_TO_REPRESENTATION
+        if allow_printing
+        else UserAccessPermissions(0)
+    )
+    writer.encrypt(
+        user_password=user_pw,
+        owner_password=owner_pw,
+        algorithm="AES-256",
+        permissions_flag=perms,
+    )
+    return user_pw, owner_pw
+
+
+def protect_pdf_with_password(
+    pdf_path: str,
+    output_path: str,
+    recipient_password: str,
+    owner_password: str | None = None,
+    input_password: str | None = None,
+    allow_printing: bool = True,
+) -> tuple[str, str]:
+    """Encrypt any existing PDF with AES-256 password protection while preserving verification metadata."""
+    if not recipient_password:
+        raise ValueError("Recipient Open Password cannot be empty.")
+    reader = open_pdf_reader(pdf_path, password=input_password)
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    # Preserve existing metadata (including any ClearPDF verification manifest)
+    if reader.metadata:
+        meta_copy = {str(k): str(v) for k, v in reader.metadata.items() if v is not None}
+        if meta_copy:
+            writer.add_metadata(meta_copy)
+    user_pw, owner_pw = _encrypt_writer(writer, recipient_password, owner_password, allow_printing=allow_printing)
+    with open(output_path, "wb") as fh:
+        writer.write(fh)
+    return user_pw, owner_pw
 
 
 def _strip_writer_metadata(writer: PdfWriter) -> None:
@@ -179,7 +271,7 @@ def build_organized_pdf(
     for spec in pages:
         reader = readers.get(spec.source_path)
         if reader is None:
-            reader = PdfReader(spec.source_path)
+            reader = open_pdf_reader(spec.source_path, password=spec.password)
             readers[spec.source_path] = reader
         page = reader.pages[spec.page_index]
         added = writer.add_page(page)
@@ -199,6 +291,7 @@ def apply_true_redactions(
     output_path: str,
     dpi: int = 200,
     strip_metadata: bool = True,
+    password: str | None = None,
 ) -> None:
     """
     True Pixel-Burn Redaction:
@@ -206,7 +299,7 @@ def apply_true_redactions(
     black pixels are burned directly over the sensitive region, physically
     destroying the underlying text/vector layer. Unredacted pages remain crisp vectors.
     """
-    reader = PdfReader(pdf_path)
+    reader = open_pdf_reader(pdf_path, password=password)
     writer = PdfWriter()
 
     for idx, src_page in enumerate(reader.pages):
@@ -216,7 +309,7 @@ def apply_true_redactions(
             writer.add_page(src_page)
             continue
 
-        img = render_page_image(pdf_path, idx, dpi=dpi)
+        img = render_page_image(pdf_path, idx, dpi=dpi, password=password)
         draw = ImageDraw.Draw(img)
         w, h = img.size
         for r in rects:
@@ -275,9 +368,10 @@ def apply_annotations(
     output_path: str,
     dpi: int = 210,
     strip_metadata: bool = False,
+    password: str | None = None,
 ) -> None:
     """Flatten signatures and text annotations onto their target PDF pages."""
-    reader = PdfReader(pdf_path)
+    reader = open_pdf_reader(pdf_path, password=password)
     writer = PdfWriter()
 
     by_page: dict[int, list[PageAnnotation]] = {}
@@ -291,7 +385,7 @@ def apply_annotations(
             writer.add_page(src_page)
             continue
 
-        base = render_page_image(pdf_path, idx, dpi=dpi).convert("RGBA")
+        base = render_page_image(pdf_path, idx, dpi=dpi, password=password).convert("RGBA")
         w, h = base.size
         draw = ImageDraw.Draw(base)
 
@@ -322,8 +416,187 @@ def apply_annotations(
         writer.write(fh)
 
 
-def read_metadata(pdf_path: str) -> PdfMetadataInfo:
-    reader = PdfReader(pdf_path)
+def apply_legal_signature(
+    pdf_path: str,
+    annotations: list[PageAnnotation],
+    output_path: str,
+    config: LegalSignConfig,
+    input_password: str | None = None,
+    dpi: int = 210,
+    strip_metadata: bool = True,
+) -> LegalSignResult:
+    """
+    Create a Password-Secured Legal PDF with:
+    1. Flattened signatures & text annotations (preserving unannotated pages & any prior signer's ID certificate)
+    2. Attached Photo ID (scanned PDF of Driver's License/Passport OR image) bound onto an official
+       Execution & Identity Verification Certificate appendix page
+    3. Cryptographic ECDSA P-256 signer seal chained to any prior signer stages (Provider -> Recipient)
+    4. AES-256 Password Protection (Recipient/Open Password + Owner/Permissions Lock Password)
+    """
+    if not config.signer_name.strip():
+        raise ValueError("Enter the Signer's Full Legal Name for legal verification.")
+    if not config.id_document_path.strip():
+        raise ValueError("Attach a scanned PDF or photo of the signer's Government Photo ID (DL or Passport).")
+
+    reader = open_pdf_reader(pdf_path, password=input_password)
+    prior_manifest = read_verification_manifest(reader)
+    prior_stages: list[dict] = list(prior_manifest["stages"]) if prior_manifest else []
+    stage_number = len(prior_stages) + 1
+    previous_stage_digest: str | None = None
+    protected_cert_indices: set[int] = set()
+    base_contract_page_count = len(reader.pages)
+
+    if prior_stages:
+        last_stage = prior_stages[-1]
+        previous_stage_digest = str(last_stage.get("stage_digest", "")) or None
+        base_contract_page_count = int(
+            last_stage.get("payload", {}).get("base_contract_page_count", len(reader.pages))
+        )
+        for st in prior_stages:
+            for ci in st.get("payload", {}).get("certificate_page_indices", []):
+                protected_cert_indices.add(int(ci))
+
+    # Prevent accidentally annotating over a prior party's immutable ID verification certificate
+    for ann in annotations:
+        if (ann.page_number - 1) in protected_cert_indices:
+            raise ValueError(
+                f"Page {ann.page_number} is a prior signer's Identity Verification Certificate and cannot be altered."
+            )
+
+    writer = PdfWriter()
+    by_page: dict[int, list[PageAnnotation]] = {}
+    for ann in annotations:
+        by_page.setdefault(ann.page_number, []).append(ann)
+
+    annotated_page_indices: list[int] = []
+    signature_preview: Image.Image | None = None
+    for ann in annotations:
+        if ann.kind == "signature" and ann.image is not None:
+            signature_preview = ann.image.copy()
+            break
+
+    for idx, src_page in enumerate(reader.pages):
+        page_num = idx + 1
+        items = by_page.get(page_num, [])
+        if not items:
+            writer.add_page(src_page)
+            continue
+
+        annotated_page_indices.append(idx)
+        base = render_page_image(pdf_path, idx, dpi=dpi, password=input_password).convert("RGBA")
+        w, h = base.size
+        draw = ImageDraw.Draw(base)
+
+        for ann in items:
+            if ann.kind == "signature" and ann.image is not None:
+                sig_w = max(16, int(ann.width * w))
+                sig_h = max(12, int(ann.height * h))
+                resized = ann.image.convert("RGBA").resize((sig_w, sig_h), Image.Resampling.LANCZOS)
+                px = max(0, min(w - sig_w, int(ann.x * w)))
+                py = max(0, min(h - sig_h, int(ann.y * h)))
+                base.alpha_composite(resized, dest=(px, py))
+            elif ann.kind == "text" and ann.text.strip():
+                px = max(0, int(ann.x * w))
+                py = max(0, int(ann.y * h))
+                scaled_px = max(12, int(ann.font_size * (dpi / 72.0)))
+                font = _load_system_font(scaled_px, italic=False)
+                draw.multiline_text((px, py), ann.text, fill=ann.color, font=font)
+
+        target_w = float(src_page.mediabox.width)
+        target_h = float(src_page.mediabox.height)
+        flat_page = _image_to_single_pdf_page(base.convert("RGB"), target_w, target_h)
+        writer.add_page(flat_page)
+
+    # Hash contract pages before appending this stage's certificate so the certificate prints the contract digest
+    pre_cert_hashes = compute_page_hashes_from_writer(writer)
+    contract_digest = compute_overall_doc_digest(pre_cert_hashes)
+
+    signed_at_utc = utc_now_iso()
+    identity = load_or_create_signer_identity(key_path=config.key_path)
+
+    wm_label = f"FOR VERIFICATION ONLY · {signed_at_utc[:10]} · DOC {contract_digest[:8]}"
+    id_images, id_images_sha256 = load_id_document_images(
+        config.id_document_path,
+        watermark=config.watermark_id,
+        watermark_text=wm_label,
+    )
+
+    cert_imgs = render_verification_certificate_pages(
+        stage_number=stage_number,
+        signer_name=config.signer_name.strip(),
+        signer_role=config.signer_role.strip(),
+        id_type=config.id_type.strip(),
+        id_reference=config.id_reference.strip(),
+        signed_at_utc=signed_at_utc,
+        signer_fingerprint=identity.fingerprint,
+        contract_digest=contract_digest,
+        previous_stage_hash=previous_stage_digest,
+        id_images=id_images,
+        signature_preview=signature_preview,
+    )
+
+    cert_page_indices: list[int] = []
+    for cert_img in cert_imgs:
+        cert_idx = len(writer.pages)
+        cert_page = _image_to_single_pdf_page(cert_img, 612.0, 792.0, jpeg_quality=90)
+        writer.add_page(cert_page)
+        cert_page_indices.append(cert_idx)
+
+    # Recompute final per-page hashes across ALL pages (contract + prior certs + new cert)
+    all_page_hashes = compute_page_hashes_from_writer(writer)
+    final_doc_sha256 = compute_overall_doc_digest(all_page_hashes)
+
+    new_stage_entry = build_signed_manifest_entry(
+        identity=identity,
+        stage_number=stage_number,
+        config=config,
+        signed_at_utc=signed_at_utc,
+        all_page_hashes=all_page_hashes,
+        annotated_page_indices=annotated_page_indices,
+        certificate_page_indices=cert_page_indices,
+        base_contract_page_count=base_contract_page_count,
+        id_images_sha256=id_images_sha256,
+        previous_stage_digest=previous_stage_digest,
+    )
+
+    full_manifest = {
+        "schema_version": 1,
+        "app": "ClearPDF",
+        "stages": prior_stages + [new_stage_entry],
+    }
+
+    if strip_metadata:
+        _strip_writer_metadata(writer)
+    writer.add_metadata({VERIFICATION_META_KEY: json.dumps(full_manifest, separators=(",", ":"), ensure_ascii=True)})
+
+    # Apply AES-256 Password Protection (optional if recipient_password was left empty, or auto-issued)
+    recipient_pw = config.recipient_password.strip()
+    owner_pw = config.owner_password.strip()
+    if recipient_pw:
+        recipient_pw, owner_pw = _encrypt_writer(
+            writer,
+            recipient_password=recipient_pw,
+            owner_password=owner_pw or None,
+            allow_printing=config.allow_printing,
+        )
+
+    with open(output_path, "wb") as fh:
+        writer.write(fh)
+
+    return LegalSignResult(
+        output_path=output_path,
+        stage_number=stage_number,
+        recipient_password=recipient_pw,
+        owner_password=owner_pw,
+        signer_fingerprint=identity.fingerprint,
+        document_sha256=final_doc_sha256,
+        signed_at_utc=signed_at_utc,
+        certificate_page_numbers=[i + 1 for i in cert_page_indices],
+    )
+
+
+def read_metadata(pdf_path: str, password: str | None = None) -> PdfMetadataInfo:
+    reader = open_pdf_reader(pdf_path, password=password)
     meta = reader.metadata or {}
 
     def _get(key: str) -> str:
@@ -344,10 +617,10 @@ def read_metadata(pdf_path: str) -> PdfMetadataInfo:
     )
 
 
-def strip_metadata_only(pdf_path: str, output_path: str) -> tuple[int, int]:
+def strip_metadata_only(pdf_path: str, output_path: str, password: str | None = None) -> tuple[int, int]:
     """Lossless copy of all pages with metadata and XMP completely removed."""
     original_size = os.path.getsize(pdf_path)
-    reader = PdfReader(pdf_path)
+    reader = open_pdf_reader(pdf_path, password=password)
     writer = PdfWriter()
     for page in reader.pages:
         writer.add_page(page)
@@ -364,17 +637,18 @@ def compress_pdf(
     jpeg_quality: int = 75,
     strip_metadata: bool = True,
     progress_cb: Callable[[int, int], None] | None = None,
+    password: str | None = None,
 ) -> tuple[int, int]:
     """Re-encode pages as optimized JPEG pages inside a fresh PDF."""
     original_size = os.path.getsize(pdf_path)
-    reader = PdfReader(pdf_path)
+    reader = open_pdf_reader(pdf_path, password=password)
     writer = PdfWriter()
     total = len(reader.pages)
 
     for idx, src_page in enumerate(reader.pages):
         if progress_cb is not None:
             progress_cb(idx + 1, total)
-        img = render_page_image(pdf_path, idx, dpi=dpi)
+        img = render_page_image(pdf_path, idx, dpi=dpi, password=password)
         # Re-compress through JPEG buffer so PDF embeds compact DCT stream
         jpg_buf = io.BytesIO()
         img.save(jpg_buf, format="JPEG", quality=jpeg_quality, optimize=True)

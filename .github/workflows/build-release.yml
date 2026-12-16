@@ -35,7 +35,7 @@ jobs:
 
       - name: Build standalone ClearPDF-Windows.exe
         run: |
-          pyinstaller --noconfirm --clean --onefile --windowed --name ClearPDF-Windows --icon icon.ico --collect-all pypdfium2_raw --collect-all pypdfium2 main.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name ClearPDF-Windows --icon icon.ico --collect-all pypdfium2_raw --collect-all pypdfium2 --collect-all cryptography main.py
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4

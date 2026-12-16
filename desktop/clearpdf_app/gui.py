@@ -1,5 +1,5 @@
 """
-ClearPDF Desktop GUI — Pure Native Win32/Tk Interface.
+ClearPDF Desktop GUI — Pure Native Win32/Tk Interface (English / Español).
 
 Zero browser. Zero WebView. Zero cookies. Zero extensions. Zero network calls.
 """
@@ -7,7 +7,6 @@ Zero browser. Zero WebView. Zero cookies. Zero extensions. Zero network calls.
 from __future__ import annotations
 
 import datetime
-import os
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -23,18 +22,31 @@ from .engine import (
     RedactionRect,
     ScanPageSpec,
     apply_annotations,
+    apply_legal_signature,
     apply_true_redactions,
     build_organized_pdf,
     build_pdf_from_scans,
     compress_pdf,
     format_bytes,
     get_page_count,
+    is_pdf_encrypted,
+    open_pdf_reader,
     process_scan_image,
+    protect_pdf_with_password,
     read_metadata,
     render_page_image,
     render_thumbnails,
     render_typed_signature,
     strip_metadata_only,
+)
+from .i18n import get_language, set_language, tr
+from .security import (
+    LegalSignConfig,
+    LegalSignResult,
+    VerificationReport,
+    generate_document_password,
+    load_or_create_signer_identity,
+    verify_legal_pdf,
 )
 
 BG = "#0b1120"
@@ -58,15 +70,196 @@ def _fit_image(img: Image.Image, max_w: int, max_h: int) -> tuple[Image.Image, f
     return img.resize((nw, nh), Image.Resampling.LANCZOS), scale
 
 
+def _make_wrapped_label(parent: tk.Widget, initial_wrap: int = 240, **kwargs: object) -> tk.Label:
+    """Create a left-aligned tk.Label whose wraplength auto-tracks its real width (DPI-safe, never clips)."""
+    kwargs.setdefault("anchor", "w")
+    kwargs.setdefault("justify", "left")
+    kwargs["wraplength"] = initial_wrap
+    lbl = tk.Label(parent, **kwargs)
+
+    def _on_cfg(event: tk.Event) -> None:
+        avail = max(100, event.width - 12)
+        if abs(int(lbl.cget("wraplength")) - avail) > 4:
+            lbl.configure(wraplength=avail)
+
+    lbl.bind("<Configure>", _on_cfg)
+    return lbl
+
+
+def _ask_pdf_password(parent: tk.Widget, pdf_path: str) -> tuple[bool, str | None]:
+    """
+    If pdf_path is password-protected, prompt the user cleanly until unlocked or cancelled.
+    Returns (ok, password_or_none).
+    """
+    try:
+        if not is_pdf_encrypted(pdf_path):
+            return True, None
+    except Exception as exc:
+        messagebox.showerror(
+            tr("err_read_pdf_title"),
+            tr("err_inspect_pdf", name=Path(pdf_path).name, exc=exc),
+            parent=parent,
+        )
+        return False, None
+
+    result: dict[str, object] = {"ok": False, "password": None}
+    dlg = tk.Toplevel(parent)
+    dlg.title(tr("pw_dlg_title"))
+    dlg.configure(bg=SURFACE)
+    dlg.resizable(False, False)
+    dlg.transient(parent.winfo_toplevel())
+    dlg.grab_set()
+
+    tk.Label(
+        dlg,
+        text=tr("pw_dlg_heading"),
+        bg=SURFACE,
+        fg=FG,
+        font=("Segoe UI", 12, "bold"),
+    ).pack(anchor="w", padx=18, pady=(16, 4))
+    tk.Label(
+        dlg,
+        text=tr("pw_dlg_desc", name=Path(pdf_path).name),
+        bg=SURFACE,
+        fg=MUTED,
+        justify="left",
+        font=("Segoe UI", 9),
+    ).pack(anchor="w", padx=18, pady=(0, 10))
+
+    pw_var = tk.StringVar()
+    show_var = tk.BooleanVar(value=False)
+    entry = tk.Entry(
+        dlg,
+        textvariable=pw_var,
+        show="•",
+        bg=SURFACE2,
+        fg=FG,
+        insertbackground=FG,
+        relief="flat",
+        width=36,
+        font=("Consolas", 11),
+    )
+    entry.pack(padx=18, ipady=6)
+    entry.focus_set()
+
+    def _toggle_show() -> None:
+        entry.config(show="" if show_var.get() else "•")
+
+    ttk.Checkbutton(dlg, text=tr("pw_show"), variable=show_var, command=_toggle_show).pack(anchor="w", padx=18, pady=(6, 4))
+    err_lbl = tk.Label(dlg, text="", bg=SURFACE, fg="#fca5a5", font=("Segoe UI", 9))
+    err_lbl.pack(anchor="w", padx=18, pady=(0, 6))
+
+    def _submit(_event: object = None) -> None:
+        pw = pw_var.get()
+        if not pw:
+            err_lbl.config(text=tr("pw_enter_err"))
+            return
+        try:
+            open_pdf_reader(pdf_path, password=pw)
+            result["ok"] = True
+            result["password"] = pw
+            dlg.destroy()
+        except Exception:
+            err_lbl.config(text=tr("pw_wrong_err"))
+            entry.selection_range(0, tk.END)
+            entry.focus_set()
+
+    btns = tk.Frame(dlg, bg=SURFACE)
+    btns.pack(fill="x", padx=18, pady=(4, 16))
+    ttk.Button(btns, text=tr("pw_btn_unlock"), style="Accent.TButton", command=_submit).pack(side="right")
+    ttk.Button(btns, text=tr("btn_cancel"), command=dlg.destroy).pack(side="right", padx=(0, 8))
+
+    entry.bind("<Return>", _submit)
+    dlg.wait_window()
+    return bool(result["ok"]), result["password"] if result["ok"] else None
+
+
+def _show_legal_handoff_dialog(parent: tk.Widget, res: LegalSignResult) -> None:
+    """Display the issued Recipient Password & Signer Key Fingerprint with 1-click copy buttons."""
+    dlg = tk.Toplevel(parent)
+    dlg.title(tr("handoff_title"))
+    dlg.configure(bg=SURFACE)
+    dlg.resizable(False, False)
+    dlg.transient(parent.winfo_toplevel())
+    dlg.grab_set()
+
+    tk.Label(
+        dlg,
+        text=tr("handoff_heading", stage=res.stage_number),
+        bg=SURFACE,
+        fg="#6ee7b7",
+        font=("Segoe UI", 12, "bold"),
+    ).pack(anchor="w", padx=20, pady=(16, 4))
+    tk.Label(
+        dlg,
+        text=tr(
+            "handoff_desc",
+            name=Path(res.output_path).name,
+            pages=", ".join(str(p) for p in res.certificate_page_numbers),
+        ),
+        bg=SURFACE,
+        fg=MUTED,
+        justify="left",
+        font=("Segoe UI", 9),
+    ).pack(anchor="w", padx=20, pady=(0, 12))
+
+    def _copy(value: str, btn: ttk.Button, orig: str) -> None:
+        dlg.clipboard_clear()
+        dlg.clipboard_append(value)
+        dlg.update()
+        btn.config(text=tr("btn_copied"))
+        dlg.after(1500, lambda: btn.config(text=orig) if btn.winfo_exists() else None)
+
+    def _add_copy_row(label: str, value: str, btn_text: str) -> None:
+        tk.Label(dlg, text=label, bg=SURFACE, fg=FG, font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=20, pady=(4, 2))
+        row = tk.Frame(dlg, bg=SURFACE)
+        row.pack(fill="x", padx=20, pady=(0, 6))
+        box = tk.Entry(row, bg=SURFACE2, fg="#a7f3d0", font=("Consolas", 11, "bold"), relief="flat", width=36)
+        box.insert(0, value)
+        box.config(state="readonly", readonlybackground=SURFACE2)
+        box.pack(side="left", ipady=5, padx=(0, 8))
+        b = ttk.Button(row, text=btn_text)
+        b.config(command=lambda: _copy(value, b, btn_text))
+        b.pack(side="left")
+
+    if res.recipient_password:
+        _add_copy_row(tr("handoff_pw_lbl"), res.recipient_password, tr("handoff_copy_pw"))
+    else:
+        tk.Label(
+            dlg,
+            text=tr("handoff_no_pw_note"),
+            bg=SURFACE,
+            fg="#fde68a",
+            font=("Segoe UI", 9),
+        ).pack(anchor="w", padx=20, pady=(2, 6))
+
+    _add_copy_row(tr("handoff_fp_lbl"), res.signer_fingerprint, tr("handoff_copy_key"))
+    _add_copy_row(tr("handoff_hash_lbl"), res.document_sha256[:32] + "...", tr("handoff_copy_hash"))
+
+    ttk.Button(dlg, text=tr("btn_done"), style="Accent.TButton", command=dlg.destroy).pack(anchor="e", padx=20, pady=(10, 16))
+    dlg.wait_window()
+
+
 class ClearPdfDesktopApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title(f"ClearPDF Desktop v{__version__} — 100% Local · Zero Browser · Zero Network")
-        self.root.geometry("1160x780")
+        self.root.geometry("1180x780")
         self.root.minsize(920, 640)
         self.root.configure(bg=BG)
 
         self._configure_styles()
+        self._header_frame: tk.Frame | None = None
+        self.notebook: ttk.Notebook | None = None
+        self._build_all(selected_tab=0)
+
+    def _build_all(self, selected_tab: int = 0) -> None:
+        self.root.title(tr("app_title", version=__version__))
+
+        if self._header_frame is not None:
+            self._header_frame.destroy()
+        if self.notebook is not None:
+            self.notebook.destroy()
+
         self._build_header()
 
         self.notebook = ttk.Notebook(self.root)
@@ -77,12 +270,29 @@ class ClearPdfDesktopApp:
         self.sign_tab = SignFillTab(self.notebook)
         self.compress_tab = CompressCleanTab(self.notebook)
         self.scan_tab = ScanToPdfTab(self.notebook)
+        self.verify_tab = VerifySecurityTab(self.notebook)
 
-        self.notebook.add(self.organize_tab, text="  Organize & Merge  ")
-        self.notebook.add(self.redact_tab, text="  True Redact  ")
-        self.notebook.add(self.sign_tab, text="  Sign & Fill  ")
-        self.notebook.add(self.compress_tab, text="  Compress & Clean  ")
-        self.notebook.add(self.scan_tab, text="  Scan / Photos to PDF  ")
+        self.notebook.add(self.organize_tab, text=tr("tab_organize"))
+        self.notebook.add(self.redact_tab, text=tr("tab_redact"))
+        self.notebook.add(self.sign_tab, text=tr("tab_sign"))
+        self.notebook.add(self.compress_tab, text=tr("tab_compress"))
+        self.notebook.add(self.scan_tab, text=tr("tab_scan"))
+        self.notebook.add(self.verify_tab, text=tr("tab_verify"))
+
+        if 0 <= selected_tab < 6:
+            self.notebook.select(selected_tab)
+
+    def _switch_language(self, lang: str) -> None:
+        if get_language() == lang:
+            return
+        active_idx = 0
+        if self.notebook is not None:
+            try:
+                active_idx = self.notebook.index(self.notebook.select())
+            except Exception:
+                active_idx = 0
+        set_language(lang)
+        self._build_all(selected_tab=active_idx)
 
     def _configure_styles(self) -> None:
         style = ttk.Style()
@@ -153,19 +363,20 @@ class ClearPdfDesktopApp:
         bar = tk.Frame(self.root, bg=SURFACE, height=56)
         bar.pack(fill="x")
         bar.pack_propagate(False)
+        self._header_frame = bar
 
         left = tk.Frame(bar, bg=SURFACE)
         left.pack(side="left", padx=16, pady=8)
         tk.Label(
             left,
-            text="ClearPDF Desktop",
+            text=tr("header_brand"),
             bg=SURFACE,
             fg=FG,
             font=("Segoe UI", 13, "bold"),
         ).pack(side="left")
         tk.Label(
             left,
-            text="  ·  Native Win32 App  ·  Zero Browser  ·  Zero Network",
+            text=tr("header_tagline"),
             bg=SURFACE,
             fg=MUTED,
             font=("Segoe UI", 9),
@@ -173,9 +384,32 @@ class ClearPdfDesktopApp:
 
         right = tk.Frame(bar, bg=SURFACE)
         right.pack(side="right", padx=16)
+
+        # Language Selector (EN / ES)
+        lang = get_language()
+        lang_box = tk.Frame(right, bg=SURFACE2, padx=4, pady=3, highlightthickness=1, highlightbackground=BORDER)
+        lang_box.pack(side="left", padx=(0, 12))
+        tk.Label(lang_box, text=tr("lang_label"), bg=SURFACE2, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(4, 4))
+        for code, lbl in [("en", "English"), ("es", "Español")]:
+            active = lang == code
+            tk.Button(
+                lang_box,
+                text=lbl,
+                bg=ACCENT if active else SURFACE,
+                fg=ACCENT_DARK if active else FG,
+                activebackground="#34d399" if active else "#273449",
+                activeforeground=ACCENT_DARK if active else FG,
+                relief="flat",
+                padx=8,
+                pady=2,
+                font=("Segoe UI", 8, "bold"),
+                cursor="hand2",
+                command=lambda c=code: self._switch_language(c),
+            ).pack(side="left", padx=2)
+
         tk.Button(
             right,
-            text="● Zero-Network Proof",
+            text=tr("btn_zero_net"),
             bg="#064e3b",
             fg="#6ee7b7",
             activebackground="#065f46",
@@ -186,7 +420,7 @@ class ClearPdfDesktopApp:
             font=("Segoe UI", 9, "bold"),
             cursor="hand2",
             command=self._show_privacy_audit,
-        ).pack()
+        ).pack(side="left")
 
     def _show_privacy_audit(self) -> None:
         loaded_net = [m for m in NETWORK_MODULES if m in sys.modules]
@@ -204,19 +438,13 @@ class ClearPdfDesktopApp:
                         if f" {mod}" in stripped:
                             app_imports_net.append(f"{py_file.name}: {stripped}")
 
-        summary = (
-            "ClearPDF Desktop Privacy Audit\n"
-            "====================================\n"
-            "• Rendering Engine: Native Win32 / Tk (NO browser, NO WebView)\n"
-            "• Browser Cookies / Extensions Attached: NONE\n"
-            f"• Network Imports in ClearPDF Code: {len(app_imports_net)} (Zero)\n"
-            f"• Network Stdlib Modules Loaded in Process: {len(loaded_net)} "
-            f"({', '.join(loaded_net) if loaded_net else 'None'})\n\n"
-            "All PDF processing uses local pypdf, local PDFium (pypdfium2), and Pillow.\n"
-            "You can block ClearPDF.exe completely in Windows Defender Firewall and\n"
-            "every feature will continue working at 100%."
+        summary = tr(
+            "privacy_body",
+            app_net_count=len(app_imports_net),
+            loaded_count=len(loaded_net),
+            loaded_list=", ".join(loaded_net) if loaded_net else tr("none_word"),
         )
-        messagebox.showinfo("Zero-Network & Browser-Free Proof", summary)
+        messagebox.showinfo(tr("privacy_title"), summary)
 
 
 # ---------------------------------------------------------------------------
@@ -237,23 +465,22 @@ class OrganizeTab(ttk.Frame):
         top = tk.Frame(self, bg=SURFACE, padx=12, pady=10)
         top.pack(fill="x", padx=8, pady=(8, 6))
 
-        ttk.Button(top, text="+ Add PDF File(s)", style="Accent.TButton", command=self._add_pdfs).pack(side="left", padx=(0, 8))
-        ttk.Button(top, text="↑ Move Up", command=lambda: self._move(-1)).pack(side="left", padx=4)
-        ttk.Button(top, text="↓ Move Down", command=lambda: self._move(1)).pack(side="left", padx=4)
-        ttk.Button(top, text="↻ Rotate 90°", command=self._rotate).pack(side="left", padx=4)
-        ttk.Button(top, text="Toggle Extract", command=self._toggle_extract).pack(side="left", padx=4)
-        ttk.Button(top, text="Delete Page", style="Danger.TButton", command=self._delete).pack(side="left", padx=4)
+        ttk.Button(top, text=tr("org_add_pdfs"), style="Accent.TButton", command=self._add_pdfs).pack(side="left", padx=(0, 8))
+        ttk.Button(top, text=tr("org_move_up"), command=lambda: self._move(-1)).pack(side="left", padx=4)
+        ttk.Button(top, text=tr("org_move_down"), command=lambda: self._move(1)).pack(side="left", padx=4)
+        ttk.Button(top, text=tr("org_rotate"), command=self._rotate).pack(side="left", padx=4)
+        ttk.Button(top, text=tr("org_toggle_extract"), command=self._toggle_extract).pack(side="left", padx=4)
+        ttk.Button(top, text=tr("org_delete"), style="Danger.TButton", command=self._delete).pack(side="left", padx=4)
 
-        ttk.Button(top, text="Clear All", style="Danger.TButton", command=self._clear).pack(side="right")
+        ttk.Button(top, text=tr("org_clear_all"), style="Danger.TButton", command=self._clear).pack(side="right")
 
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=8, pady=4)
 
-        # Left list
         left = tk.Frame(body, bg=SURFACE, padx=10, pady=10)
         left.pack(side="left", fill="both", expand=True)
 
-        tk.Label(left, text="Pages (click to select · double-click to mark [EXTRACT])", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 6))
+        tk.Label(left, text=tr("org_list_hint"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 6))
         list_wrap = tk.Frame(left, bg=SURFACE)
         list_wrap.pack(fill="both", expand=True)
 
@@ -276,44 +503,48 @@ class OrganizeTab(ttk.Frame):
         self.listbox.bind("<<ListboxSelect>>", self._on_select)
         self.listbox.bind("<Double-Button-1>", lambda _e: self._toggle_extract())
 
-        # Right preview & export
         right = tk.Frame(body, bg=SURFACE, width=320, padx=12, pady=12)
         right.pack(side="right", fill="y", padx=(10, 0))
         right.pack_propagate(False)
 
-        tk.Label(right, text="Selected Page Preview", bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.preview_label = tk.Label(right, text="Add PDF files to begin", bg="#070b14", fg=MUTED, width=34, height=18)
+        tk.Label(right, text=tr("org_preview_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.preview_label = tk.Label(right, text=tr("org_preview_empty"), bg="#070b14", fg=MUTED, width=34, height=18)
         self.preview_label.pack(fill="both", expand=True, pady=10)
 
-        ttk.Checkbutton(right, text="Strip hidden metadata on export", variable=self.strip_meta_var).pack(anchor="w", pady=(0, 10))
-        ttk.Button(right, text="Export All Pages as PDF", style="Accent.TButton", command=lambda: self._export(False)).pack(fill="x", pady=3)
-        ttk.Button(right, text="Extract Marked Pages Only", command=lambda: self._export(True)).pack(fill="x", pady=3)
+        ttk.Checkbutton(right, text=tr("org_strip_meta"), variable=self.strip_meta_var).pack(anchor="w", pady=(0, 10))
+        ttk.Button(right, text=tr("org_export_all"), style="Accent.TButton", command=lambda: self._export(False)).pack(fill="x", pady=3)
+        ttk.Button(right, text=tr("org_export_marked"), command=lambda: self._export(True)).pack(fill="x", pady=3)
 
-        self.status_lbl = tk.Label(right, text="", bg=SURFACE, fg="#6ee7b7", wraplength=290, justify="left", font=("Segoe UI", 9))
-        self.status_lbl.pack(anchor="w", pady=(8, 0))
+        self.status_lbl = _make_wrapped_label(right, initial_wrap=260, text="", bg=SURFACE, fg="#6ee7b7", font=("Segoe UI", 9))
+        self.status_lbl.pack(fill="x", anchor="w", pady=(8, 0))
 
     def _add_pdfs(self) -> None:
-        paths = filedialog.askopenfilenames(title="Select PDF Files", filetypes=[("PDF Files", "*.pdf")])
+        paths = filedialog.askopenfilenames(title=tr("org_select_title"), filetypes=[(tr("filetype_pdf"), "*.pdf")])
         if not paths:
             return
         added = 0
         for p in paths:
             try:
-                thumbs = render_thumbnails(p, max_width=260)
+                ok, pw = _ask_pdf_password(self, p)
+                if not ok:
+                    continue
+                thumbs = render_thumbnails(p, max_width=260, password=pw)
                 for idx, th in enumerate(thumbs):
-                    self.pages.append(OrganizedPage(source_path=p, page_index=idx))
+                    self.pages.append(OrganizedPage(source_path=p, page_index=idx, password=pw))
                     self.thumbs.append(th)
                     added += 1
             except Exception as exc:
-                messagebox.showerror("Error Reading PDF", f"Could not open {Path(p).name}:\n{exc}")
+                messagebox.showerror(tr("err_read_pdf_title"), tr("err_open_pdf_named", name=Path(p).name, exc=exc))
         self._refresh_list()
         if added:
-            self.status_lbl.config(text=f"Loaded {added} page(s) locally.")
+            self.status_lbl.config(text=tr("org_loaded_status", count=added))
 
     def _refresh_list(self) -> None:
         self.listbox.delete(0, tk.END)
+        mark_tag = tr("org_mark_tag")
+        pad = " " * len(mark_tag)
         for i, p in enumerate(self.pages):
-            mark = "[EXTRACT] " if p.selected else "          "
+            mark = mark_tag if p.selected else pad
             rot = f" ({p.rotation}°)" if p.rotation else ""
             self.listbox.insert(tk.END, f"#{i + 1:02d} {mark}{Path(p.source_path).name} — p.{p.page_index + 1}{rot}")
         if self.selected_idx is not None and 0 <= self.selected_idx < len(self.pages):
@@ -325,7 +556,7 @@ class OrganizeTab(ttk.Frame):
             self._show_preview(0)
         else:
             self.selected_idx = None
-            self.preview_label.config(image="", text="Add PDF files to begin")
+            self.preview_label.config(image="", text=tr("org_preview_empty"))
 
     def _on_select(self, _event: tk.Event) -> None:
         sel = self.listbox.curselection()
@@ -386,17 +617,25 @@ class OrganizeTab(ttk.Frame):
     def _export(self, only_selected: bool) -> None:
         target = [p for p in self.pages if p.selected] if only_selected else list(self.pages)
         if not target:
-            messagebox.showwarning("No Pages", "Mark at least one page (double-click or Toggle Extract) first." if only_selected else "Add at least one PDF first.")
+            messagebox.showwarning(
+                tr("org_no_pages_title"),
+                tr("org_no_marked_msg") if only_selected else tr("org_no_added_msg"),
+            )
             return
         default_name = f"{Path(target[0].source_path).stem}-{'extracted' if only_selected else 'organized'}.pdf"
-        out = filedialog.asksaveasfilename(title="Save PDF", defaultextension=".pdf", initialfile=default_name, filetypes=[("PDF Files", "*.pdf")])
+        out = filedialog.asksaveasfilename(
+            title=tr("org_save_title"),
+            defaultextension=".pdf",
+            initialfile=default_name,
+            filetypes=[(tr("filetype_pdf"), "*.pdf")],
+        )
         if not out:
             return
         try:
             build_organized_pdf(target, out, strip_metadata=self.strip_meta_var.get())
-            self.status_lbl.config(text=f"Saved {len(target)} page(s) to {Path(out).name}")
+            self.status_lbl.config(text=tr("org_saved_status", count=len(target), name=Path(out).name))
         except Exception as exc:
-            messagebox.showerror("Export Failed", str(exc))
+            messagebox.showerror(tr("org_export_failed"), str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -406,6 +645,7 @@ class RedactTab(ttk.Frame):
     def __init__(self, parent: tk.Widget) -> None:
         super().__init__(parent)
         self.pdf_path: str | None = None
+        self.pdf_password: str | None = None
         self.num_pages = 0
         self.page_num = 1
         self.redactions: dict[int, list[RedactionRect]] = {}
@@ -422,18 +662,17 @@ class RedactTab(ttk.Frame):
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=8, pady=8)
 
-        # Left canvas pane
         left = tk.Frame(body, bg=SURFACE, padx=10, pady=10)
         left.pack(side="left", fill="both", expand=True)
 
         nav = tk.Frame(left, bg=SURFACE)
         nav.pack(fill="x", pady=(0, 8))
-        ttk.Button(nav, text="Open PDF", style="Accent.TButton", command=self._open_pdf).pack(side="left")
-        ttk.Button(nav, text="◀ Prev", command=lambda: self._goto(self.page_num - 1)).pack(side="left", padx=(10, 4))
-        self.page_lbl = tk.Label(nav, text="No PDF loaded", bg=SURFACE, fg=FG, font=("Segoe UI", 9, "bold"))
+        ttk.Button(nav, text=tr("btn_open_pdf"), style="Accent.TButton", command=self._open_pdf).pack(side="left")
+        ttk.Button(nav, text=tr("btn_prev"), command=lambda: self._goto(self.page_num - 1)).pack(side="left", padx=(10, 4))
+        self.page_lbl = tk.Label(nav, text=tr("no_pdf_loaded"), bg=SURFACE, fg=FG, font=("Segoe UI", 9, "bold"))
         self.page_lbl.pack(side="left", padx=6)
-        ttk.Button(nav, text="Next ▶", command=lambda: self._goto(self.page_num + 1)).pack(side="left", padx=4)
-        tk.Label(nav, text="Click and drag on page to burn black redaction boxes", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="right")
+        ttk.Button(nav, text=tr("btn_next"), command=lambda: self._goto(self.page_num + 1)).pack(side="left", padx=4)
+        tk.Label(nav, text=tr("red_hint"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="right")
 
         self.canvas = tk.Canvas(left, bg="#070b14", highlightthickness=1, highlightbackground=BORDER, cursor="crosshair")
         self.canvas.pack(fill="both", expand=True)
@@ -441,47 +680,49 @@ class RedactTab(ttk.Frame):
         self.canvas.bind("<B1-Motion>", self._on_move)
         self.canvas.bind("<ButtonRelease-1>", self._on_up)
 
-        # Right sidebar
-        right = tk.Frame(body, bg=SURFACE, width=290, padx=12, pady=12)
+        right = tk.Frame(body, bg=SURFACE, width=320, padx=14, pady=12)
         right.pack(side="right", fill="y", padx=(10, 0))
         right.pack_propagate(False)
 
-        tk.Label(right, text="True Pixel-Burn Redaction", bg=SURFACE, fg=FG, font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        tk.Label(
+        _make_wrapped_label(right, initial_wrap=270, text=tr("red_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 11, "bold")).pack(fill="x", anchor="w")
+        _make_wrapped_label(
             right,
-            text="Redacted pages are flattened at 200 DPI with solid black burned into the pixels—physically destroying underlying selectable text. Unredacted pages stay crisp vectors.",
+            initial_wrap=270,
+            text=tr("red_desc"),
             bg=SURFACE,
             fg=MUTED,
-            wraplength=264,
-            justify="left",
             font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=(6, 12))
+        ).pack(fill="x", anchor="w", pady=(6, 12))
 
-        self.count_lbl = tk.Label(right, text="Boxes on page: 0   |   Total: 0", bg=SURFACE2, fg="#fde68a", padx=10, pady=8, font=("Segoe UI", 9, "bold"))
+        self.count_lbl = tk.Label(right, text=tr("red_counts", on_page=0, total=0), bg=SURFACE2, fg="#fde68a", padx=10, pady=8, font=("Segoe UI", 9, "bold"))
         self.count_lbl.pack(fill="x", pady=(0, 10))
 
-        ttk.Button(right, text="Undo Last Box", command=self._undo).pack(fill="x", pady=3)
-        ttk.Button(right, text="Clear This Page", style="Danger.TButton", command=self._clear_page).pack(fill="x", pady=3)
+        ttk.Button(right, text=tr("red_undo"), command=self._undo).pack(fill="x", pady=3)
+        ttk.Button(right, text=tr("red_clear_page"), style="Danger.TButton", command=self._clear_page).pack(fill="x", pady=3)
 
-        ttk.Checkbutton(right, text="Strip hidden metadata", variable=self.strip_meta_var).pack(anchor="w", pady=(14, 10))
-        ttk.Button(right, text="Export Redacted PDF", style="Accent.TButton", command=self._export).pack(fill="x", pady=4)
+        ttk.Checkbutton(right, text=tr("red_strip_meta"), variable=self.strip_meta_var).pack(anchor="w", pady=(14, 10))
+        ttk.Button(right, text=tr("red_export"), style="Accent.TButton", command=self._export).pack(fill="x", pady=4)
 
-        self.status_lbl = tk.Label(right, text="", bg=SURFACE, fg="#6ee7b7", wraplength=264, justify="left", font=("Segoe UI", 9))
-        self.status_lbl.pack(anchor="w", pady=(10, 0))
+        self.status_lbl = _make_wrapped_label(right, initial_wrap=270, text="", bg=SURFACE, fg="#6ee7b7", font=("Segoe UI", 9))
+        self.status_lbl.pack(fill="x", anchor="w", pady=(10, 0))
 
     def _open_pdf(self) -> None:
-        path = filedialog.askopenfilename(title="Open PDF to Redact", filetypes=[("PDF Files", "*.pdf")])
+        path = filedialog.askopenfilename(title=tr("red_open_title"), filetypes=[(tr("filetype_pdf"), "*.pdf")])
         if not path:
             return
         try:
-            self.num_pages = get_page_count(path)
+            ok, pw = _ask_pdf_password(self, path)
+            if not ok:
+                return
+            self.num_pages = get_page_count(path, password=pw)
             self.pdf_path = path
+            self.pdf_password = pw
             self.page_num = 1
             self.redactions = {}
-            self.status_lbl.config(text=f"Opened {Path(path).name}")
+            self.status_lbl.config(text=tr("red_opened", name=Path(path).name))
             self._render_current()
         except Exception as exc:
-            messagebox.showerror("Error", f"Failed to open PDF:\n{exc}")
+            messagebox.showerror(tr("error_title"), tr("red_fail_open", exc=exc))
 
     def _goto(self, num: int) -> None:
         if not self.pdf_path or not (1 <= num <= self.num_pages):
@@ -492,8 +733,8 @@ class RedactTab(ttk.Frame):
     def _render_current(self) -> None:
         if not self.pdf_path:
             return
-        self.page_lbl.config(text=f"Page {self.page_num} / {self.num_pages}")
-        img = render_page_image(self.pdf_path, self.page_num - 1, dpi=140)
+        self.page_lbl.config(text=tr("page_of", cur=self.page_num, total=self.num_pages))
+        img = render_page_image(self.pdf_path, self.page_num - 1, dpi=140, password=self.pdf_password)
         self.canvas.update_idletasks()
         cw = max(500, self.canvas.winfo_width() - 16)
         ch = max(520, self.canvas.winfo_height() - 16)
@@ -519,7 +760,7 @@ class RedactTab(ttk.Frame):
     def _update_counts(self) -> None:
         on_page = len(self.redactions.get(self.page_num, []))
         total = sum(len(v) for v in self.redactions.values())
-        self.count_lbl.config(text=f"Boxes on page: {on_page}   |   Total: {total}")
+        self.count_lbl.config(text=tr("red_counts", on_page=on_page, total=total))
 
     def _on_down(self, event: tk.Event) -> None:
         if not self.pdf_path:
@@ -571,34 +812,60 @@ class RedactTab(ttk.Frame):
     def _export(self) -> None:
         total = sum(len(v) for v in self.redactions.values())
         if not self.pdf_path or total == 0:
-            messagebox.showwarning("Nothing to Redact", "Open a PDF and draw at least one redaction box first.")
+            messagebox.showwarning(tr("red_nothing_title"), tr("red_nothing_msg"))
             return
         default_name = f"{Path(self.pdf_path).stem}-redacted.pdf"
-        out = filedialog.asksaveasfilename(title="Save Redacted PDF", defaultextension=".pdf", initialfile=default_name, filetypes=[("PDF Files", "*.pdf")])
+        out = filedialog.asksaveasfilename(
+            title=tr("red_save_title"),
+            defaultextension=".pdf",
+            initialfile=default_name,
+            filetypes=[(tr("filetype_pdf"), "*.pdf")],
+        )
         if not out:
             return
         try:
-            apply_true_redactions(self.pdf_path, self.redactions, out, dpi=200, strip_metadata=self.strip_meta_var.get())
-            self.status_lbl.config(text=f"Saved {Path(out).name} with {total} permanent redaction(s).")
+            apply_true_redactions(
+                self.pdf_path,
+                self.redactions,
+                out,
+                dpi=200,
+                strip_metadata=self.strip_meta_var.get(),
+                password=self.pdf_password,
+            )
+            self.status_lbl.config(text=tr("red_saved", name=Path(out).name, total=total))
         except Exception as exc:
-            messagebox.showerror("Redaction Failed", str(exc))
+            messagebox.showerror(tr("red_failed"), str(exc))
 
 
 # ---------------------------------------------------------------------------
-# Tab 3: Sign & Fill
+# Tab 3: Sign & Legal Seal
 # ---------------------------------------------------------------------------
 class SignFillTab(ttk.Frame):
     def __init__(self, parent: tk.Widget) -> None:
         super().__init__(parent)
         self.pdf_path: str | None = None
+        self.pdf_password: str | None = None
+        self.incoming_report: VerificationReport | None = None
         self.num_pages = 0
         self.page_num = 1
         self.annotations: list[PageAnnotation] = []
         self.active_idx: int | None = None
         self.ink_color = "#0f172a"
-        self.strip_meta_var = tk.BooleanVar(value=False)
+        self.strip_meta_var = tk.BooleanVar(value=True)
 
-        # Signature pad backing image (RGBA transparent)
+        # Optional Password-Secured Legal PDF controls
+        self.legal_mode_var = tk.BooleanVar(value=False)
+        self.signer_role_var = tk.StringVar(value=tr("role_provider"))
+        self.signer_name_var = tk.StringVar(value="")
+        self.id_type_var = tk.StringVar(value=tr("id_dl"))
+        self.id_ref_var = tk.StringVar(value="")
+        self.id_doc_path: str = ""
+        self.watermark_id_var = tk.BooleanVar(value=True)
+        self.recipient_pw_var = tk.StringVar(value="")
+        self.owner_pw_var = tk.StringVar(value="")
+        self.show_pw_var = tk.BooleanVar(value=False)
+        self.allow_print_var = tk.BooleanVar(value=True)
+
         self.sig_img = Image.new("RGBA", (520, 150), (0, 0, 0, 0))
         self.sig_draw = ImageDraw.Draw(self.sig_img)
         self._sig_last: tuple[int, int] | None = None
@@ -619,13 +886,24 @@ class SignFillTab(ttk.Frame):
         left.pack(side="left", fill="both", expand=True)
 
         nav = tk.Frame(left, bg=SURFACE)
-        nav.pack(fill="x", pady=(0, 8))
-        ttk.Button(nav, text="Open PDF", style="Accent.TButton", command=self._open_pdf).pack(side="left")
-        ttk.Button(nav, text="◀ Prev", command=lambda: self._goto(self.page_num - 1)).pack(side="left", padx=(10, 4))
-        self.page_lbl = tk.Label(nav, text="No PDF loaded", bg=SURFACE, fg=FG, font=("Segoe UI", 9, "bold"))
+        nav.pack(fill="x", pady=(0, 6))
+        ttk.Button(nav, text=tr("btn_open_pdf"), style="Accent.TButton", command=self._open_pdf).pack(side="left")
+        ttk.Button(nav, text=tr("btn_prev"), command=lambda: self._goto(self.page_num - 1)).pack(side="left", padx=(10, 4))
+        self.page_lbl = tk.Label(nav, text=tr("no_pdf_loaded"), bg=SURFACE, fg=FG, font=("Segoe UI", 9, "bold"))
         self.page_lbl.pack(side="left", padx=6)
-        ttk.Button(nav, text="Next ▶", command=lambda: self._goto(self.page_num + 1)).pack(side="left", padx=4)
-        tk.Label(nav, text="Click & drag placed signatures/text on the page", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="right")
+        ttk.Button(nav, text=tr("btn_next"), command=lambda: self._goto(self.page_num + 1)).pack(side="left", padx=4)
+        tk.Label(nav, text=tr("sign_hint"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="right")
+
+        self.verify_banner = _make_wrapped_label(
+            left,
+            initial_wrap=500,
+            text="",
+            bg="#064e3b",
+            fg="#a7f3d0",
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
+            pady=5,
+        )
 
         self.canvas = tk.Canvas(left, bg="#070b14", highlightthickness=1, highlightbackground=BORDER)
         self.canvas.pack(fill="both", expand=True)
@@ -633,17 +911,34 @@ class SignFillTab(ttk.Frame):
         self.canvas.bind("<B1-Motion>", self._canvas_drag)
         self.canvas.bind("<ButtonRelease-1>", self._canvas_up)
 
-        # Right panel
-        right = tk.Frame(body, bg=SURFACE, width=320, padx=12, pady=10)
-        right.pack(side="right", fill="y", padx=(10, 0))
-        right.pack_propagate(False)
+        right_outer = tk.Frame(body, bg=SURFACE, width=380)
+        right_outer.pack(side="right", fill="y", padx=(10, 0))
+        right_outer.pack_propagate(False)
 
-        tk.Label(right, text="Draw Signature", bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self._side_canvas = tk.Canvas(right_outer, bg=SURFACE, highlightthickness=0, borderwidth=0)
+        side_sb = ttk.Scrollbar(right_outer, orient="vertical", command=self._side_canvas.yview)
+        self._side_canvas.configure(yscrollcommand=side_sb.set)
+        side_sb.pack(side="right", fill="y")
+        self._side_canvas.pack(side="left", fill="both", expand=True)
+
+        right = tk.Frame(self._side_canvas, bg=SURFACE, padx=12, pady=10)
+        self._side_window = self._side_canvas.create_window((0, 0), window=right, anchor="nw")
+
+        def _sync_scroll(_e: tk.Event) -> None:
+            self._side_canvas.configure(scrollregion=self._side_canvas.bbox("all"))
+
+        def _sync_width(e: tk.Event) -> None:
+            self._side_canvas.itemconfigure(self._side_window, width=e.width)
+
+        right.bind("<Configure>", _sync_scroll)
+        self._side_canvas.bind("<Configure>", _sync_width)
+
+        tk.Label(right, text=tr("sign_draw_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor="w")
 
         ink_row = tk.Frame(right, bg=SURFACE)
         ink_row.pack(fill="x", pady=(4, 4))
-        tk.Label(ink_row, text="Ink:", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-        for label, color in [("Black", "#0f172a"), ("Navy", "#1d4ed8"), ("Green", "#065f46")]:
+        tk.Label(ink_row, text=tr("sign_ink"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+        for label, color in [(tr("ink_black"), "#0f172a"), (tr("ink_navy"), "#1d4ed8"), (tr("ink_green"), "#065f46")]:
             tk.Button(
                 ink_row,
                 text=label,
@@ -656,7 +951,7 @@ class SignFillTab(ttk.Frame):
                 command=lambda c=color: self._set_ink(c),
             ).pack(side="left", padx=4)
 
-        self.sig_canvas = tk.Canvas(right, bg="#ffffff", width=290, height=92, highlightthickness=1, highlightbackground=BORDER, cursor="crosshair")
+        self.sig_canvas = tk.Canvas(right, bg="#ffffff", width=310, height=86, highlightthickness=1, highlightbackground=BORDER, cursor="crosshair")
         self.sig_canvas.pack(fill="x", pady=4)
         self.sig_canvas.bind("<ButtonPress-1>", self._sig_down)
         self.sig_canvas.bind("<B1-Motion>", self._sig_move)
@@ -664,25 +959,25 @@ class SignFillTab(ttk.Frame):
 
         sig_btns = tk.Frame(right, bg=SURFACE)
         sig_btns.pack(fill="x", pady=(2, 8))
-        ttk.Button(sig_btns, text="Place Drawn Sig", style="Accent.TButton", command=self._place_drawn_sig).pack(side="left", padx=(0, 6))
-        ttk.Button(sig_btns, text="Clear Pad", command=self._clear_sig).pack(side="left")
+        ttk.Button(sig_btns, text=tr("sign_place_drawn"), style="Accent.TButton", command=self._place_drawn_sig).pack(side="left", padx=(0, 6))
+        ttk.Button(sig_btns, text=tr("sign_clear_pad"), command=self._clear_sig).pack(side="left")
 
-        tk.Label(right, text="Or Type Signature", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
+        tk.Label(right, text=tr("sign_or_type"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         typed_row = tk.Frame(right, bg=SURFACE)
         typed_row.pack(fill="x", pady=(2, 8))
         self.typed_entry = tk.Entry(typed_row, bg=SURFACE2, fg=FG, insertbackground=FG, relief="flat")
         self.typed_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 6))
-        ttk.Button(typed_row, text="Place", command=self._place_typed_sig).pack(side="right")
+        ttk.Button(typed_row, text=tr("sign_place_btn"), command=self._place_typed_sig).pack(side="right")
 
-        tk.Label(right, text="Add Text / Date", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
+        tk.Label(right, text=tr("sign_add_text"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         self.text_entry = tk.Entry(right, bg=SURFACE2, fg=FG, insertbackground=FG, relief="flat")
         self.text_entry.pack(fill="x", ipady=4, pady=(2, 4))
         txt_btns = tk.Frame(right, bg=SURFACE)
         txt_btns.pack(fill="x", pady=(0, 8))
-        ttk.Button(txt_btns, text="Place Text", command=self._place_text).pack(side="left", padx=(0, 6))
-        ttk.Button(txt_btns, text="Today's Date", command=self._place_today).pack(side="left")
+        ttk.Button(txt_btns, text=tr("sign_place_text"), command=self._place_text).pack(side="left", padx=(0, 6))
+        ttk.Button(txt_btns, text=tr("sign_today"), command=self._place_today).pack(side="left")
 
-        tk.Label(right, text="Selected Item Size", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
+        tk.Label(right, text=tr("sign_item_size"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         self.size_scale = tk.Scale(
             right,
             from_=10,
@@ -697,12 +992,156 @@ class SignFillTab(ttk.Frame):
         self.size_scale.set(30)
         self.size_scale.pack(fill="x", pady=(0, 6))
 
-        ttk.Button(right, text="Delete Selected Item", style="Danger.TButton", command=self._delete_active).pack(fill="x", pady=(0, 8))
-        ttk.Checkbutton(right, text="Strip metadata on export", variable=self.strip_meta_var).pack(anchor="w", pady=(2, 6))
-        ttk.Button(right, text="Save Signed PDF", style="Accent.TButton", command=self._export).pack(fill="x", pady=4)
+        ttk.Button(right, text=tr("sign_delete_item"), style="Danger.TButton", command=self._delete_active).pack(fill="x", pady=(0, 10))
 
-        self.status_lbl = tk.Label(right, text="", bg=SURFACE, fg="#6ee7b7", wraplength=290, justify="left", font=("Segoe UI", 9))
-        self.status_lbl.pack(anchor="w", pady=(6, 0))
+        # --- Optional Password-Secured Legal PDF Section ---
+        sep = tk.Frame(right, bg=BORDER, height=1)
+        sep.pack(fill="x", pady=(2, 8))
+
+        ttk.Checkbutton(
+            right,
+            text=tr("sign_legal_toggle"),
+            variable=self.legal_mode_var,
+            command=self._toggle_legal_panel,
+        ).pack(anchor="w")
+        _make_wrapped_label(
+            right,
+            initial_wrap=300,
+            text=tr("sign_legal_sub"),
+            bg=SURFACE,
+            fg=MUTED,
+            font=("Segoe UI", 8),
+        ).pack(fill="x", anchor="w", pady=(2, 6))
+
+        self.legal_frame = tk.Frame(right, bg=SURFACE2, padx=10, pady=8, highlightthickness=1, highlightbackground=BORDER)
+
+        tk.Label(self.legal_frame, text=tr("sign_role_lbl"), bg=SURFACE2, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        ttk.Combobox(
+            self.legal_frame,
+            textvariable=self.signer_role_var,
+            values=[tr("role_provider"), tr("role_recipient"), tr("role_cosigner"), tr("role_witness")],
+            state="readonly",
+        ).pack(fill="x", pady=(2, 6))
+
+        tk.Label(self.legal_frame, text=tr("sign_name_lbl"), bg=SURFACE2, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        tk.Entry(self.legal_frame, textvariable=self.signer_name_var, bg=SURFACE, fg=FG, insertbackground=FG, relief="flat").pack(
+            fill="x", ipady=4, pady=(2, 6)
+        )
+
+        tk.Label(self.legal_frame, text=tr("sign_id_lbl"), bg=SURFACE2, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        id_row = tk.Frame(self.legal_frame, bg=SURFACE2)
+        id_row.pack(fill="x", pady=(2, 4))
+        ttk.Combobox(
+            id_row,
+            textvariable=self.id_type_var,
+            values=[tr("id_dl"), tr("id_passport"), tr("id_national"), tr("id_other")],
+            state="readonly",
+            width=18,
+        ).pack(side="left", padx=(0, 6))
+        tk.Entry(id_row, textvariable=self.id_ref_var, bg=SURFACE, fg=FG, insertbackground=FG, relief="flat").pack(
+            side="left", fill="x", expand=True, ipady=3
+        )
+        tk.Label(self.legal_frame, text=tr("sign_id_ref_hint"), bg=SURFACE2, fg=MUTED, font=("Segoe UI", 7)).pack(anchor="w")
+
+        id_btn_row = tk.Frame(self.legal_frame, bg=SURFACE2)
+        id_btn_row.pack(fill="x", pady=(4, 2))
+        ttk.Button(id_btn_row, text=tr("sign_attach_id"), command=self._pick_id_doc).pack(side="left")
+        self.id_file_lbl = _make_wrapped_label(self.legal_frame, initial_wrap=280, text=tr("sign_no_id"), bg=SURFACE2, fg="#fde68a", font=("Segoe UI", 8))
+        self.id_file_lbl.pack(fill="x", anchor="w", pady=(2, 4))
+
+        ttk.Checkbutton(
+            self.legal_frame,
+            text=tr("sign_watermark_id"),
+            variable=self.watermark_id_var,
+        ).pack(anchor="w", pady=(0, 6))
+
+        tk.Label(self.legal_frame, text=tr("sign_rec_pw_lbl"), bg=SURFACE2, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        pw_row = tk.Frame(self.legal_frame, bg=SURFACE2)
+        pw_row.pack(fill="x", pady=(2, 4))
+        self.rec_pw_entry = tk.Entry(
+            pw_row,
+            textvariable=self.recipient_pw_var,
+            show="•",
+            bg=SURFACE,
+            fg="#a7f3d0",
+            insertbackground=FG,
+            relief="flat",
+            font=("Consolas", 9, "bold"),
+        )
+        self.rec_pw_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 4))
+        ttk.Button(pw_row, text=tr("sign_issue_pw"), command=self._issue_random_pw).pack(side="left", padx=(0, 4))
+        ttk.Button(pw_row, text=tr("btn_copy"), command=self._copy_rec_pw).pack(side="left")
+
+        pw_opts = tk.Frame(self.legal_frame, bg=SURFACE2)
+        pw_opts.pack(fill="x", pady=(0, 6))
+        ttk.Checkbutton(pw_opts, text=tr("sign_show_pw"), variable=self.show_pw_var, command=self._toggle_pw_visibility).pack(side="left")
+        ttk.Checkbutton(pw_opts, text=tr("sign_allow_print"), variable=self.allow_print_var).pack(side="right")
+
+        _make_wrapped_label(self.legal_frame, initial_wrap=280, text=tr("sign_owner_pw_lbl"), bg=SURFACE2, fg=MUTED, font=("Segoe UI", 8)).pack(fill="x", anchor="w")
+        self.owner_pw_entry = tk.Entry(
+            self.legal_frame,
+            textvariable=self.owner_pw_var,
+            show="•",
+            bg=SURFACE,
+            fg=FG,
+            insertbackground=FG,
+            relief="flat",
+            font=("Consolas", 9),
+        )
+        self.owner_pw_entry.pack(fill="x", ipady=4, pady=(2, 4))
+
+        self.export_footer = tk.Frame(right, bg=SURFACE)
+        self.export_footer.pack(fill="x", pady=(6, 0))
+        ttk.Checkbutton(self.export_footer, text=tr("sign_strip_meta"), variable=self.strip_meta_var).pack(anchor="w", pady=(2, 6))
+        self.save_btn = ttk.Button(self.export_footer, text=tr("sign_save_btn"), style="Accent.TButton", command=self._export)
+        self.save_btn.pack(fill="x", pady=4)
+
+        self.status_lbl = _make_wrapped_label(self.export_footer, initial_wrap=300, text="", bg=SURFACE, fg="#6ee7b7", font=("Segoe UI", 9))
+        self.status_lbl.pack(fill="x", anchor="w", pady=(6, 0))
+
+    def _toggle_legal_panel(self) -> None:
+        if self.legal_mode_var.get():
+            self.legal_frame.pack(fill="x", pady=(2, 8), before=self.export_footer)
+            self.save_btn.config(text=tr("sign_save_legal_btn"))
+            if not self.recipient_pw_var.get().strip():
+                self._issue_random_pw()
+        else:
+            self.legal_frame.pack_forget()
+            self.save_btn.config(text=tr("sign_save_btn"))
+        self._side_canvas.configure(scrollregion=self._side_canvas.bbox("all"))
+
+    def _issue_random_pw(self) -> None:
+        self.recipient_pw_var.set(generate_document_password())
+        self.show_pw_var.set(True)
+        self._toggle_pw_visibility()
+
+    def _copy_rec_pw(self) -> None:
+        pw = self.recipient_pw_var.get().strip()
+        if not pw:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(pw)
+        self.update()
+        self.status_lbl.config(text=tr("sign_copied_pw"))
+
+    def _toggle_pw_visibility(self) -> None:
+        ch = "" if self.show_pw_var.get() else "•"
+        self.rec_pw_entry.config(show=ch)
+        self.owner_pw_entry.config(show=ch)
+
+    def _pick_id_doc(self) -> None:
+        path = filedialog.askopenfilename(
+            title=tr("sign_pick_id_title"),
+            filetypes=[
+                (tr("filetype_pdf_or_img"), "*.pdf *.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff"),
+                (tr("filetype_pdf"), "*.pdf"),
+                (tr("filetype_img"), "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff"),
+            ],
+        )
+        if not path:
+            return
+        self.id_doc_path = path
+        self.id_file_lbl.config(text=tr("sign_id_attached", name=Path(path).name), fg="#6ee7b7")
 
     def _set_ink(self, color: str) -> None:
         self.ink_color = color
@@ -735,19 +1174,60 @@ class SignFillTab(ttk.Frame):
         self._sig_has_ink = False
 
     def _open_pdf(self) -> None:
-        path = filedialog.askopenfilename(title="Open PDF to Sign", filetypes=[("PDF Files", "*.pdf")])
+        path = filedialog.askopenfilename(title=tr("sign_open_title"), filetypes=[(tr("filetype_pdf"), "*.pdf")])
         if not path:
             return
         try:
-            self.num_pages = get_page_count(path)
+            ok, pw = _ask_pdf_password(self, path)
+            if not ok:
+                return
+            self.num_pages = get_page_count(path, password=pw)
             self.pdf_path = path
+            self.pdf_password = pw
             self.page_num = 1
             self.annotations = []
             self.active_idx = None
+
+            self.incoming_report = None
+            self.verify_banner.pack_forget()
+            try:
+                rep = verify_legal_pdf(path, password=pw)
+                self.incoming_report = rep
+                if rep.status == "VALID" and rep.stages:
+                    last = rep.stages[-1]
+                    self.verify_banner.config(
+                        text=tr(
+                            "sign_banner_valid",
+                            stage=last.stage_number,
+                            name=last.signer_name,
+                            role=last.signer_role,
+                            fp=last.key_fingerprint,
+                            next_stage=len(rep.stages) + 1,
+                        ),
+                        bg="#064e3b",
+                        fg="#a7f3d0",
+                    )
+                    self.verify_banner.pack(fill="x", pady=(0, 6), before=self.canvas)
+                    self.signer_role_var.set(tr("role_recipient"))
+                    if not self.legal_mode_var.get():
+                        self.legal_mode_var.set(True)
+                        self._toggle_legal_panel()
+                elif rep.status == "TAMPERED":
+                    self.verify_banner.config(
+                        text=tr("sign_banner_tampered"),
+                        bg="#7f1d1d",
+                        fg="#fecaca",
+                    )
+                    self.verify_banner.pack(fill="x", pady=(0, 6), before=self.canvas)
+            except Exception:
+                pass
+
             self._render_current()
-            self.status_lbl.config(text=f"Opened {Path(path).name}")
+            self.status_lbl.config(
+                text=tr("sign_opened_unlocked", name=Path(path).name) if pw else tr("sign_opened_plain", name=Path(path).name)
+            )
         except Exception as exc:
-            messagebox.showerror("Error", str(exc))
+            messagebox.showerror(tr("error_title"), str(exc))
 
     def _goto(self, num: int) -> None:
         if not self.pdf_path or not (1 <= num <= self.num_pages):
@@ -758,10 +1238,10 @@ class SignFillTab(ttk.Frame):
 
     def _place_drawn_sig(self) -> None:
         if not self.pdf_path:
-            messagebox.showwarning("No PDF", "Open a PDF first.")
+            messagebox.showwarning(tr("no_pdf_title"), tr("open_pdf_first"))
             return
         if not self._sig_has_ink:
-            messagebox.showwarning("Empty Pad", "Draw your signature in the white pad first.")
+            messagebox.showwarning(tr("sign_empty_pad_title"), tr("sign_empty_pad_msg"))
             return
         ann = PageAnnotation(
             page_number=self.page_num,
@@ -779,7 +1259,7 @@ class SignFillTab(ttk.Frame):
 
     def _place_typed_sig(self) -> None:
         if not self.pdf_path:
-            messagebox.showwarning("No PDF", "Open a PDF first.")
+            messagebox.showwarning(tr("no_pdf_title"), tr("open_pdf_first"))
             return
         name = self.typed_entry.get().strip()
         if not name:
@@ -801,7 +1281,7 @@ class SignFillTab(ttk.Frame):
 
     def _place_text(self, custom: str | None = None) -> None:
         if not self.pdf_path:
-            messagebox.showwarning("No PDF", "Open a PDF first.")
+            messagebox.showwarning(tr("no_pdf_title"), tr("open_pdf_first"))
             return
         txt = (custom if custom is not None else self.text_entry.get()).strip()
         if not txt:
@@ -830,8 +1310,8 @@ class SignFillTab(ttk.Frame):
     def _render_current(self) -> None:
         if not self.pdf_path:
             return
-        self.page_lbl.config(text=f"Page {self.page_num} / {self.num_pages}")
-        img = render_page_image(self.pdf_path, self.page_num - 1, dpi=140)
+        self.page_lbl.config(text=tr("page_of", cur=self.page_num, total=self.num_pages))
+        img = render_page_image(self.pdf_path, self.page_num - 1, dpi=140, password=self.pdf_password)
         self.canvas.update_idletasks()
         cw = max(500, self.canvas.winfo_width() - 16)
         ch = max(520, self.canvas.winfo_height() - 16)
@@ -918,17 +1398,82 @@ class SignFillTab(ttk.Frame):
 
     def _export(self) -> None:
         if not self.pdf_path or not self.annotations:
-            messagebox.showwarning("Nothing to Save", "Place at least one signature or text item first.")
+            messagebox.showwarning(tr("sign_nothing_title"), tr("sign_nothing_msg"))
             return
-        default_name = f"{Path(self.pdf_path).stem}-signed.pdf"
-        out = filedialog.asksaveasfilename(title="Save Signed PDF", defaultextension=".pdf", initialfile=default_name, filetypes=[("PDF Files", "*.pdf")])
+
+        if not self.legal_mode_var.get():
+            default_name = f"{Path(self.pdf_path).stem}-signed.pdf"
+            out = filedialog.asksaveasfilename(
+                title=tr("sign_save_title"),
+                defaultextension=".pdf",
+                initialfile=default_name,
+                filetypes=[(tr("filetype_pdf"), "*.pdf")],
+            )
+            if not out:
+                return
+            try:
+                apply_annotations(
+                    self.pdf_path,
+                    self.annotations,
+                    out,
+                    strip_metadata=self.strip_meta_var.get(),
+                    password=self.pdf_password,
+                )
+                self.status_lbl.config(text=tr("sign_saved_plain", name=Path(out).name, count=len(self.annotations)))
+            except Exception as exc:
+                messagebox.showerror(tr("sign_save_failed"), str(exc))
+            return
+
+        signer_name = self.signer_name_var.get().strip()
+        if not signer_name:
+            messagebox.showwarning(tr("sign_need_name_title"), tr("sign_need_name_msg"))
+            return
+        if not self.id_doc_path:
+            messagebox.showwarning(tr("sign_need_id_title"), tr("sign_need_id_msg"))
+            return
+        rec_pw = self.recipient_pw_var.get().strip()
+        if not rec_pw:
+            if messagebox.askyesno(tr("sign_issue_pw_title"), tr("sign_issue_pw_msg")):
+                self._issue_random_pw()
+                rec_pw = self.recipient_pw_var.get().strip()
+            else:
+                return
+
+        suffix = "legal-countersigned" if (self.incoming_report and self.incoming_report.stages) else "legal-protected"
+        default_name = f"{Path(self.pdf_path).stem}-{suffix}.pdf"
+        out = filedialog.asksaveasfilename(
+            title=tr("sign_save_legal_title"),
+            defaultextension=".pdf",
+            initialfile=default_name,
+            filetypes=[(tr("filetype_pdf"), "*.pdf")],
+        )
         if not out:
             return
+
+        cfg = LegalSignConfig(
+            signer_name=signer_name,
+            signer_role=self.signer_role_var.get(),
+            id_type=self.id_type_var.get(),
+            id_document_path=self.id_doc_path,
+            id_reference=self.id_ref_var.get().strip(),
+            watermark_id=self.watermark_id_var.get(),
+            recipient_password=rec_pw,
+            owner_password=self.owner_pw_var.get().strip(),
+            allow_printing=self.allow_print_var.get(),
+        )
         try:
-            apply_annotations(self.pdf_path, self.annotations, out, strip_metadata=self.strip_meta_var.get())
-            self.status_lbl.config(text=f"Saved {Path(out).name} ({len(self.annotations)} flattened item(s)).")
+            res = apply_legal_signature(
+                self.pdf_path,
+                self.annotations,
+                out,
+                config=cfg,
+                input_password=self.pdf_password,
+                strip_metadata=self.strip_meta_var.get(),
+            )
+            self.status_lbl.config(text=tr("sign_saved_legal", stage=res.stage_number, name=Path(out).name))
+            _show_legal_handoff_dialog(self, res)
         except Exception as exc:
-            messagebox.showerror("Save Failed", str(exc))
+            messagebox.showerror(tr("sign_legal_failed"), str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -938,6 +1483,7 @@ class CompressCleanTab(ttk.Frame):
     def __init__(self, parent: tk.Widget) -> None:
         super().__init__(parent)
         self.pdf_path: str | None = None
+        self.pdf_password: str | None = None
         self.preset_var = tk.StringVar(value="balanced")
         self.strip_meta_var = tk.BooleanVar(value=True)
         self._build_ui()
@@ -948,53 +1494,61 @@ class CompressCleanTab(ttk.Frame):
 
         top = tk.Frame(wrap, bg=SURFACE, padx=14, pady=12)
         top.pack(fill="x", pady=(0, 10))
-        ttk.Button(top, text="Open PDF to Inspect / Clean", style="Accent.TButton", command=self._open_pdf).pack(side="left")
-        self.file_lbl = tk.Label(top, text="No PDF selected", bg=SURFACE, fg=MUTED, font=("Segoe UI", 10))
+        ttk.Button(top, text=tr("clean_open_btn"), style="Accent.TButton", command=self._open_pdf).pack(side="left")
+        self.file_lbl = tk.Label(top, text=tr("clean_none"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 10))
         self.file_lbl.pack(side="left", padx=14)
 
         meta_card = tk.Frame(wrap, bg=SURFACE, padx=14, pady=12)
         meta_card.pack(fill="x", pady=(0, 10))
-        tk.Label(meta_card, text="Hidden Metadata Audit", bg=SURFACE, fg=FG, font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 6))
+        tk.Label(meta_card, text=tr("clean_audit_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 6))
         self.meta_text = tk.Text(meta_card, height=9, bg=SURFACE2, fg=FG, font=("Consolas", 9), relief="flat", padx=10, pady=8, state="disabled")
         self.meta_text.pack(fill="x", pady=(0, 8))
-        ttk.Button(meta_card, text="Strip Metadata Only (Lossless — Keeps Crisp Vector Text)", command=self._strip_only).pack(anchor="w")
+        ttk.Button(meta_card, text=tr("clean_strip_btn"), command=self._strip_only).pack(anchor="w")
 
         comp_card = tk.Frame(wrap, bg=SURFACE, padx=14, pady=12)
         comp_card.pack(fill="x")
-        tk.Label(comp_card, text="Compress PDF Size", bg=SURFACE, fg=FG, font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 6))
+        tk.Label(comp_card, text=tr("clean_comp_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 6))
 
         presets = tk.Frame(comp_card, bg=SURFACE)
         presets.pack(fill="x", pady=(0, 8))
         for val, text in [
-            ("small", "Email Small (108 DPI · Q62)"),
-            ("balanced", "Balanced (144 DPI · Q75)"),
-            ("high", "High Quality (180 DPI · Q85)"),
+            ("small", tr("clean_preset_small")),
+            ("balanced", tr("clean_preset_balanced")),
+            ("high", tr("clean_preset_high")),
         ]:
             ttk.Radiobutton(presets, text=text, value=val, variable=self.preset_var).pack(side="left", padx=(0, 18))
 
-        ttk.Checkbutton(comp_card, text="Also strip hidden metadata", variable=self.strip_meta_var).pack(anchor="w", pady=(0, 8))
-        ttk.Button(comp_card, text="Compress & Save PDF", style="Accent.TButton", command=self._compress).pack(anchor="w")
+        ttk.Checkbutton(comp_card, text=tr("clean_also_strip"), variable=self.strip_meta_var).pack(anchor="w", pady=(0, 8))
+        ttk.Button(comp_card, text=tr("clean_comp_btn"), style="Accent.TButton", command=self._compress).pack(anchor="w")
 
         self.result_lbl = tk.Label(comp_card, text="", bg=SURFACE, fg="#6ee7b7", font=("Segoe UI", 10, "bold"), justify="left")
         self.result_lbl.pack(anchor="w", pady=(10, 0))
 
     def _open_pdf(self) -> None:
-        path = filedialog.askopenfilename(title="Open PDF", filetypes=[("PDF Files", "*.pdf")])
+        path = filedialog.askopenfilename(title=tr("btn_open_pdf"), filetypes=[(tr("filetype_pdf"), "*.pdf")])
         if not path:
             return
         try:
-            info = read_metadata(path)
+            ok, pw = _ask_pdf_password(self, path)
+            if not ok:
+                return
+            info = read_metadata(path, password=pw)
             self.pdf_path = path
-            self.file_lbl.config(text=f"{Path(path).name}  ({info.page_count} page(s) · {format_bytes(info.file_size)})", fg=FG)
+            self.pdf_password = pw
+            self.file_lbl.config(
+                text=tr("clean_file_info", name=Path(path).name, pages=info.page_count, size=format_bytes(info.file_size)),
+                fg=FG,
+            )
+            empty = tr("clean_empty")
             lines = [
-                f"Title        : {info.title or '(empty)'}",
-                f"Author       : {info.author or '(empty)'}",
-                f"Creator App  : {info.creator or '(empty)'}",
-                f"PDF Producer : {info.producer or '(empty)'}",
-                f"Subject      : {info.subject or '(empty)'}",
-                f"Keywords     : {info.keywords or '(empty)'}",
-                f"Created      : {info.creation_date or '(empty)'}",
-                f"Modified     : {info.modification_date or '(empty)'}",
+                f"{tr('clean_meta_title')}: {info.title or empty}",
+                f"{tr('clean_meta_author')}: {info.author or empty}",
+                f"{tr('clean_meta_creator')}: {info.creator or empty}",
+                f"{tr('clean_meta_producer')}: {info.producer or empty}",
+                f"{tr('clean_meta_subject')}: {info.subject or empty}",
+                f"{tr('clean_meta_keywords')}: {info.keywords or empty}",
+                f"{tr('clean_meta_created')}: {info.creation_date or empty}",
+                f"{tr('clean_meta_modified')}: {info.modification_date or empty}",
             ]
             self.meta_text.config(state="normal")
             self.meta_text.delete("1.0", tk.END)
@@ -1002,37 +1556,58 @@ class CompressCleanTab(ttk.Frame):
             self.meta_text.config(state="disabled")
             self.result_lbl.config(text="")
         except Exception as exc:
-            messagebox.showerror("Error", str(exc))
+            messagebox.showerror(tr("error_title"), str(exc))
 
     def _strip_only(self) -> None:
         if not self.pdf_path:
-            messagebox.showwarning("No PDF", "Open a PDF first.")
+            messagebox.showwarning(tr("no_pdf_title"), tr("open_pdf_first"))
             return
-        out = filedialog.asksaveasfilename(title="Save Clean PDF", defaultextension=".pdf", initialfile=f"{Path(self.pdf_path).stem}-clean.pdf", filetypes=[("PDF Files", "*.pdf")])
+        out = filedialog.asksaveasfilename(
+            title=tr("clean_save_title"),
+            defaultextension=".pdf",
+            initialfile=f"{Path(self.pdf_path).stem}-clean.pdf",
+            filetypes=[(tr("filetype_pdf"), "*.pdf")],
+        )
         if not out:
             return
         try:
-            old_sz, new_sz = strip_metadata_only(self.pdf_path, out)
-            self.result_lbl.config(text=f"Metadata stripped losslessly! {format_bytes(old_sz)} → {format_bytes(new_sz)} ({Path(out).name})")
+            old_sz, new_sz = strip_metadata_only(self.pdf_path, out, password=self.pdf_password)
+            self.result_lbl.config(
+                text=tr("clean_stripped_msg", old=format_bytes(old_sz), new=format_bytes(new_sz), name=Path(out).name)
+            )
         except Exception as exc:
-            messagebox.showerror("Failed", str(exc))
+            messagebox.showerror(tr("clean_failed"), str(exc))
 
     def _compress(self) -> None:
         if not self.pdf_path:
-            messagebox.showwarning("No PDF", "Open a PDF first.")
+            messagebox.showwarning(tr("no_pdf_title"), tr("open_pdf_first"))
             return
-        out = filedialog.asksaveasfilename(title="Save Compressed PDF", defaultextension=".pdf", initialfile=f"{Path(self.pdf_path).stem}-compressed.pdf", filetypes=[("PDF Files", "*.pdf")])
+        out = filedialog.asksaveasfilename(
+            title=tr("clean_save_comp_title"),
+            defaultextension=".pdf",
+            initialfile=f"{Path(self.pdf_path).stem}-compressed.pdf",
+            filetypes=[(tr("filetype_pdf"), "*.pdf")],
+        )
         if not out:
             return
         preset_map = {"small": (108, 62), "balanced": (144, 75), "high": (180, 85)}
         dpi, qual = preset_map[self.preset_var.get()]
         try:
-            old_sz, new_sz = compress_pdf(self.pdf_path, out, dpi=dpi, jpeg_quality=qual, strip_metadata=self.strip_meta_var.get())
+            old_sz, new_sz = compress_pdf(
+                self.pdf_path,
+                out,
+                dpi=dpi,
+                jpeg_quality=qual,
+                strip_metadata=self.strip_meta_var.get(),
+                password=self.pdf_password,
+            )
             pct = round((old_sz - new_sz) / max(1, old_sz) * 100)
             sign = f"-{pct}%" if pct >= 0 else f"+{abs(pct)}%"
-            self.result_lbl.config(text=f"Saved {Path(out).name}: {format_bytes(old_sz)} → {format_bytes(new_sz)} ({sign})")
+            self.result_lbl.config(
+                text=tr("clean_comp_saved", name=Path(out).name, old=format_bytes(old_sz), new=format_bytes(new_sz), pct=sign)
+            )
         except Exception as exc:
-            messagebox.showerror("Compression Failed", str(exc))
+            messagebox.showerror(tr("clean_comp_failed"), str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -1057,55 +1632,55 @@ class ScanToPdfTab(ttk.Frame):
 
         bar = tk.Frame(left, bg=SURFACE)
         bar.pack(fill="x", pady=(0, 8))
-        ttk.Button(bar, text="+ Add Photos / Scans", style="Accent.TButton", command=self._add_images).pack(side="left")
-        ttk.Button(bar, text="◀ Prev", command=lambda: self._select_delta(-1)).pack(side="left", padx=(10, 4))
-        self.page_lbl = tk.Label(bar, text="No images added", bg=SURFACE, fg=FG, font=("Segoe UI", 9, "bold"))
+        ttk.Button(bar, text=tr("scan_add_btn"), style="Accent.TButton", command=self._add_images).pack(side="left")
+        ttk.Button(bar, text=tr("btn_prev"), command=lambda: self._select_delta(-1)).pack(side="left", padx=(10, 4))
+        self.page_lbl = tk.Label(bar, text=tr("scan_no_images"), bg=SURFACE, fg=FG, font=("Segoe UI", 9, "bold"))
         self.page_lbl.pack(side="left", padx=6)
-        ttk.Button(bar, text="Next ▶", command=lambda: self._select_delta(1)).pack(side="left", padx=4)
+        ttk.Button(bar, text=tr("btn_next"), command=lambda: self._select_delta(1)).pack(side="left", padx=4)
 
-        self.preview_lbl = tk.Label(left, text="Add JPG, PNG, BMP, or WebP document photos", bg="#070b14", fg=MUTED)
+        self.preview_lbl = tk.Label(left, text=tr("scan_preview_empty"), bg="#070b14", fg=MUTED)
         self.preview_lbl.pack(fill="both", expand=True)
 
-        right = tk.Frame(body, bg=SURFACE, width=300, padx=12, pady=10)
+        right = tk.Frame(body, bg=SURFACE, width=320, padx=14, pady=10)
         right.pack(side="right", fill="y", padx=(10, 0))
         right.pack_propagate(False)
 
-        tk.Label(right, text="Document Filter", bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
+        tk.Label(right, text=tr("scan_filter_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
         for val, label in [
-            ("document-bw", "Document B&W (Paper Whiten)"),
-            ("boost", "Boost Contrast"),
-            ("grayscale", "Grayscale"),
-            ("original", "Original Photo"),
+            ("document-bw", tr("scan_filter_bw")),
+            ("boost", tr("scan_filter_boost")),
+            ("grayscale", tr("scan_filter_gray")),
+            ("original", tr("scan_filter_orig")),
         ]:
             ttk.Radiobutton(right, text=label, value=val, variable=self.filter_var, command=self._apply_controls).pack(anchor="w", pady=1)
 
         act_row = tk.Frame(right, bg=SURFACE)
         act_row.pack(fill="x", pady=8)
-        ttk.Button(act_row, text="↻ Rotate 90°", command=self._rotate).pack(side="left", padx=(0, 6))
-        ttk.Button(act_row, text="Delete", style="Danger.TButton", command=self._delete).pack(side="left")
+        ttk.Button(act_row, text=tr("scan_rotate"), command=self._rotate).pack(side="left", padx=(0, 6))
+        ttk.Button(act_row, text=tr("scan_delete"), style="Danger.TButton", command=self._delete).pack(side="left")
 
-        tk.Label(right, text="Edge Trim Margins (%)", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 2))
+        tk.Label(right, text=tr("scan_trim_heading"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 2))
         self.trim_scales: dict[str, tk.Scale] = {}
-        for edge in ("top", "bottom", "left", "right"):
+        for edge, lbl_key in [("top", "edge_top"), ("bottom", "edge_bottom"), ("left", "edge_left"), ("right", "edge_right")]:
             row = tk.Frame(right, bg=SURFACE)
             row.pack(fill="x")
-            tk.Label(row, text=edge.capitalize(), width=7, anchor="w", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).pack(side="left")
+            tk.Label(row, text=tr(lbl_key), width=7, anchor="w", bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).pack(side="left")
             sc = tk.Scale(row, from_=0, to=35, orient="horizontal", bg=SURFACE, fg=FG, troughcolor=SURFACE2, highlightthickness=0, command=lambda _v: self._apply_controls())
             sc.pack(side="left", fill="x", expand=True)
             self.trim_scales[edge] = sc
 
-        tk.Label(right, text="PDF Page Size", bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 2))
-        for val, label in [("a4", "A4"), ("letter", "US Letter"), ("auto", "Auto Fit")]:
+        tk.Label(right, text=tr("scan_page_size"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 2))
+        for val, label in [("a4", tr("scan_a4")), ("letter", tr("scan_letter")), ("auto", tr("scan_auto"))]:
             ttk.Radiobutton(right, text=label, value=val, variable=self.page_mode_var).pack(anchor="w")
 
-        ttk.Button(right, text="Export Multi-Page PDF", style="Accent.TButton", command=self._export).pack(fill="x", pady=(12, 4))
-        self.status_lbl = tk.Label(right, text="", bg=SURFACE, fg="#6ee7b7", wraplength=270, justify="left", font=("Segoe UI", 9))
-        self.status_lbl.pack(anchor="w", pady=(6, 0))
+        ttk.Button(right, text=tr("scan_export_btn"), style="Accent.TButton", command=self._export).pack(fill="x", pady=(12, 4))
+        self.status_lbl = _make_wrapped_label(right, initial_wrap=260, text="", bg=SURFACE, fg="#6ee7b7", font=("Segoe UI", 9))
+        self.status_lbl.pack(fill="x", anchor="w", pady=(6, 0))
 
     def _add_images(self) -> None:
         paths = filedialog.askopenfilenames(
-            title="Select Photos / Scans",
-            filetypes=[("Image Files", "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff")],
+            title=tr("scan_select_title"),
+            filetypes=[(tr("filetype_img"), "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff")],
         )
         if not paths:
             return
@@ -1160,8 +1735,8 @@ class ScanToPdfTab(ttk.Frame):
         self.scans.pop(self.active_idx)
         if not self.scans:
             self.active_idx = None
-            self.page_lbl.config(text="No images added")
-            self.preview_lbl.config(image="", text="Add JPG, PNG, BMP, or WebP document photos")
+            self.page_lbl.config(text=tr("scan_no_images"))
+            self.preview_lbl.config(image="", text=tr("scan_preview_empty"))
             return
         self.active_idx = min(self.active_idx, len(self.scans) - 1)
         self._sync_controls_from_active()
@@ -1171,7 +1746,7 @@ class ScanToPdfTab(ttk.Frame):
         if self.active_idx is None or not self.scans:
             return
         s = self.scans[self.active_idx]
-        self.page_lbl.config(text=f"Image {self.active_idx + 1} / {len(self.scans)} ({Path(s.path).name})")
+        self.page_lbl.config(text=tr("scan_img_of", cur=self.active_idx + 1, total=len(self.scans), name=Path(s.path).name))
         img = process_scan_image(s.path, filter_mode=s.filter_mode, rotation=s.rotation, crop=s.crop, max_dim=900)
         fitted, _ = _fit_image(img, 620, 560)
         self._photo = ImageTk.PhotoImage(fitted)
@@ -1179,17 +1754,250 @@ class ScanToPdfTab(ttk.Frame):
 
     def _export(self) -> None:
         if not self.scans:
-            messagebox.showwarning("No Images", "Add at least one photo first.")
+            messagebox.showwarning(tr("scan_no_img_title"), tr("scan_no_img_msg"))
             return
         stamp = datetime.date.today().strftime("%Y-%m-%d")
-        out = filedialog.asksaveasfilename(title="Save Scanned PDF", defaultextension=".pdf", initialfile=f"clearpdf-scan-{stamp}.pdf", filetypes=[("PDF Files", "*.pdf")])
+        out = filedialog.asksaveasfilename(
+            title=tr("scan_save_title"),
+            defaultextension=".pdf",
+            initialfile=f"clearpdf-scan-{stamp}.pdf",
+            filetypes=[(tr("filetype_pdf"), "*.pdf")],
+        )
         if not out:
             return
         try:
             build_pdf_from_scans(self.scans, out, page_mode=self.page_mode_var.get(), strip_metadata=True)
-            self.status_lbl.config(text=f"Exported {len(self.scans)}-page PDF to {Path(out).name}")
+            self.status_lbl.config(text=tr("scan_exported", count=len(self.scans), name=Path(out).name))
         except Exception as exc:
-            messagebox.showerror("Export Failed", str(exc))
+            messagebox.showerror(tr("org_export_failed"), str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Tab 6: Verify & Security (Legal Verification + Signer Identity + Password Lock)
+# ---------------------------------------------------------------------------
+class VerifySecurityTab(ttk.Frame):
+    def __init__(self, parent: tk.Widget) -> None:
+        super().__init__(parent)
+        self.identity = load_or_create_signer_identity()
+        self.lock_pdf_path: str | None = None
+        self.lock_input_pw: str | None = None
+        self.lock_rec_pw_var = tk.StringVar(value="")
+        self.lock_owner_pw_var = tk.StringVar(value="")
+        self.lock_allow_print_var = tk.BooleanVar(value=True)
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        wrap = tk.Frame(self, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=12, pady=12)
+
+        left = tk.Frame(wrap, bg=SURFACE, padx=14, pady=12)
+        left.pack(side="left", fill="both", expand=True)
+
+        top = tk.Frame(left, bg=SURFACE)
+        top.pack(fill="x", pady=(0, 8))
+        tk.Label(top, text=tr("ver_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 11, "bold")).pack(side="left")
+        ttk.Button(top, text=tr("ver_open_btn"), style="Accent.TButton", command=self._verify_pdf).pack(side="right")
+
+        self.verdict_lbl = _make_wrapped_label(
+            left,
+            initial_wrap=520,
+            text=tr("ver_default_banner"),
+            bg=SURFACE2,
+            fg=MUTED,
+            font=("Segoe UI", 10, "bold"),
+            padx=12,
+            pady=10,
+        )
+        self.verdict_lbl.pack(fill="x", pady=(0, 8))
+
+        self.report_text = tk.Text(
+            left,
+            bg=SURFACE2,
+            fg=FG,
+            font=("Consolas", 9),
+            relief="flat",
+            padx=12,
+            pady=10,
+            state="disabled",
+            wrap="word",
+        )
+        self.report_text.pack(fill="both", expand=True)
+
+        right = tk.Frame(wrap, bg=BG, width=380)
+        right.pack(side="right", fill="y", padx=(12, 0))
+        right.pack_propagate(False)
+
+        id_card = tk.Frame(right, bg=SURFACE, padx=14, pady=12)
+        id_card.pack(fill="x", pady=(0, 10))
+        _make_wrapped_label(id_card, initial_wrap=320, text=tr("ver_key_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(fill="x", anchor="w")
+        _make_wrapped_label(
+            id_card,
+            initial_wrap=320,
+            text=tr("ver_key_desc"),
+            bg=SURFACE,
+            fg=MUTED,
+            font=("Segoe UI", 8),
+        ).pack(fill="x", anchor="w", pady=(4, 8))
+
+        self.fp_entry = tk.Entry(id_card, bg=SURFACE2, fg="#a7f3d0", font=("Consolas", 10, "bold"), relief="flat")
+        self.fp_entry.insert(0, self.identity.fingerprint)
+        self.fp_entry.config(state="readonly", readonlybackground=SURFACE2)
+        self.fp_entry.pack(fill="x", ipady=6, pady=(0, 8))
+
+        fp_btns = tk.Frame(id_card, bg=SURFACE)
+        fp_btns.pack(fill="x")
+        ttk.Button(fp_btns, text=tr("ver_copy_fp"), style="Accent.TButton", command=self._copy_fp).pack(side="left", padx=(0, 6))
+        ttk.Button(fp_btns, text=tr("ver_rotate_key"), style="Danger.TButton", command=self._rotate_key).pack(side="left")
+
+        lock_card = tk.Frame(right, bg=SURFACE, padx=14, pady=12)
+        lock_card.pack(fill="x")
+        _make_wrapped_label(lock_card, initial_wrap=320, text=tr("ver_lock_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(fill="x", anchor="w")
+        _make_wrapped_label(
+            lock_card,
+            initial_wrap=320,
+            text=tr("ver_lock_desc"),
+            bg=SURFACE,
+            fg=MUTED,
+            font=("Segoe UI", 8),
+        ).pack(fill="x", anchor="w", pady=(4, 8))
+
+        ttk.Button(lock_card, text=tr("ver_choose_lock_btn"), command=self._pick_lock_pdf).pack(anchor="w")
+        self.lock_file_lbl = _make_wrapped_label(lock_card, initial_wrap=320, text=tr("ver_no_lock_pdf"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 8))
+        self.lock_file_lbl.pack(fill="x", anchor="w", pady=(4, 8))
+
+        tk.Label(lock_card, text=tr("ver_rec_pw_lbl"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        lpw_row = tk.Frame(lock_card, bg=SURFACE)
+        lpw_row.pack(fill="x", pady=(2, 6))
+        tk.Entry(lpw_row, textvariable=self.lock_rec_pw_var, bg=SURFACE2, fg="#a7f3d0", insertbackground=FG, relief="flat", font=("Consolas", 9, "bold")).pack(
+            side="left", fill="x", expand=True, ipady=4, padx=(0, 4)
+        )
+        ttk.Button(lpw_row, text=tr("sign_issue_pw"), command=lambda: self.lock_rec_pw_var.set(generate_document_password())).pack(side="left")
+
+        tk.Label(lock_card, text=tr("ver_owner_pw_lbl"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).pack(anchor="w")
+        tk.Entry(lock_card, textvariable=self.lock_owner_pw_var, bg=SURFACE2, fg=FG, insertbackground=FG, relief="flat", font=("Consolas", 9)).pack(
+            fill="x", ipady=4, pady=(2, 6)
+        )
+        ttk.Checkbutton(lock_card, text=tr("ver_allow_print"), variable=self.lock_allow_print_var).pack(anchor="w", pady=(0, 8))
+        ttk.Button(lock_card, text=tr("ver_encrypt_btn"), style="Accent.TButton", command=self._save_locked_pdf).pack(fill="x")
+        self.lock_status_lbl = _make_wrapped_label(lock_card, initial_wrap=320, text="", bg=SURFACE, fg="#6ee7b7", font=("Segoe UI", 8))
+        self.lock_status_lbl.pack(fill="x", anchor="w", pady=(6, 0))
+
+    def _copy_fp(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self.identity.fingerprint)
+        self.update()
+        messagebox.showinfo(tr("ver_copied_title"), tr("ver_copied_msg", fp=self.identity.fingerprint))
+
+    def _rotate_key(self) -> None:
+        if not messagebox.askyesno(tr("ver_rotate_title"), tr("ver_rotate_msg")):
+            return
+        self.identity = load_or_create_signer_identity(force_regenerate=True)
+        self.fp_entry.config(state="normal")
+        self.fp_entry.delete(0, tk.END)
+        self.fp_entry.insert(0, self.identity.fingerprint)
+        self.fp_entry.config(state="readonly")
+
+    def _verify_pdf(self) -> None:
+        path = filedialog.askopenfilename(title=tr("ver_open_title"), filetypes=[(tr("filetype_pdf"), "*.pdf")])
+        if not path:
+            return
+        ok, pw = _ask_pdf_password(self, path)
+        if not ok:
+            return
+        try:
+            rep = verify_legal_pdf(path, password=pw)
+        except Exception as exc:
+            messagebox.showerror(tr("ver_err_title"), str(exc))
+            return
+
+        if rep.status == "VALID":
+            self.verdict_lbl.config(text=f"✅ {rep.summary}", bg="#064e3b", fg="#a7f3d0")
+        elif rep.status == "TAMPERED":
+            self.verdict_lbl.config(text=f"❌ {rep.summary}", bg="#7f1d1d", fg="#fecaca")
+        else:
+            self.verdict_lbl.config(text=f"ℹ {rep.summary}", bg=SURFACE2, fg="#fde68a")
+
+        lines = [
+            f"{tr('ver_file_lbl')}: {Path(path).name}",
+            f"{tr('ver_pages_lbl')}: {rep.total_pages}",
+            f"{tr('ver_pw_lbl')}: {tr('ver_pw_yes') if rep.encrypted else tr('ver_pw_no')}",
+            f"{tr('ver_perm_lbl')}: {tr('ver_perm_locked') if rep.permissions_restricted else tr('ver_perm_unlocked')}",
+            f"{tr('ver_stages_lbl')}: {len(rep.stages)}",
+            "",
+        ]
+        for st in rep.stages:
+            badge = tr("ver_pass") if st.passed else tr("ver_fail")
+            id_pages = ", ".join(str(i + 1) for i in st.id_page_indices) if st.id_page_indices else tr("ver_missing")
+            lines.extend(
+                [
+                    tr("ver_stage_hdr", stage=st.stage_number, role=st.signer_role, badge=badge),
+                    f"{tr('ver_signer_lbl')}: {st.signer_name}",
+                    f"{tr('ver_id_lbl')}: {st.id_type}" + (f" ({st.id_reference})" if st.id_reference else "") + tr("ver_id_pages", pages=id_pages),
+                    f"{tr('ver_time_lbl')}: {st.signed_at_utc}",
+                    f"{tr('ver_fp_lbl')}: {st.key_fingerprint}",
+                    f"{tr('ver_ecdsa_lbl')}: {tr('ver_valid') if st.signature_valid else tr('ver_invalid')}",
+                    f"{tr('ver_id_intact_lbl')}: {tr('ver_intact') if st.id_page_intact else tr('ver_tampered')}",
+                    f"{tr('ver_contract_lbl')}: {tr('ver_intact') if st.contract_pages_intact else tr('ver_tampered')}",
+                    f"{tr('ver_chain_lbl')}: {tr('ver_valid') if st.chain_link_valid else tr('ver_broken')}",
+                ]
+            )
+            for note in st.notes:
+                lines.append(f"  • {note}")
+            lines.append("")
+
+        if not rep.stages:
+            lines.append(tr("ver_tip_1"))
+            lines.append(tr("ver_tip_2"))
+
+        self.report_text.config(state="normal")
+        self.report_text.delete("1.0", tk.END)
+        self.report_text.insert("1.0", "\n".join(lines))
+        self.report_text.config(state="disabled")
+
+    def _pick_lock_pdf(self) -> None:
+        path = filedialog.askopenfilename(title=tr("ver_pick_lock_title"), filetypes=[(tr("filetype_pdf"), "*.pdf")])
+        if not path:
+            return
+        ok, pw = _ask_pdf_password(self, path)
+        if not ok:
+            return
+        self.lock_pdf_path = path
+        self.lock_input_pw = pw
+        self.lock_file_lbl.config(text=tr("ver_selected_lock_pdf", name=Path(path).name), fg=FG)
+        if not self.lock_rec_pw_var.get().strip():
+            self.lock_rec_pw_var.set(generate_document_password())
+
+    def _save_locked_pdf(self) -> None:
+        if not self.lock_pdf_path:
+            messagebox.showwarning(tr("no_pdf_title"), tr("ver_need_lock_pdf"))
+            return
+        rec_pw = self.lock_rec_pw_var.get().strip()
+        if not rec_pw:
+            messagebox.showwarning(tr("ver_need_lock_pw_title"), tr("ver_need_lock_pw_msg"))
+            return
+        out = filedialog.asksaveasfilename(
+            title=tr("ver_save_lock_title"),
+            defaultextension=".pdf",
+            initialfile=f"{Path(self.lock_pdf_path).stem}-protected.pdf",
+            filetypes=[(tr("filetype_pdf"), "*.pdf")],
+        )
+        if not out:
+            return
+        try:
+            user_pw, _owner_pw = protect_pdf_with_password(
+                self.lock_pdf_path,
+                out,
+                recipient_password=rec_pw,
+                owner_password=self.lock_owner_pw_var.get().strip() or None,
+                input_password=self.lock_input_pw,
+                allow_printing=self.lock_allow_print_var.get(),
+            )
+            self.clipboard_clear()
+            self.clipboard_append(user_pw)
+            self.update()
+            self.lock_status_lbl.config(text=tr("ver_saved_lock", name=Path(out).name))
+        except Exception as exc:
+            messagebox.showerror(tr("ver_enc_failed"), str(exc))
 
 
 def launch_desktop_app() -> None:

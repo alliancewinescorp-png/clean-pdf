@@ -1,5 +1,7 @@
 package local.clearpdf.android
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -18,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,13 +44,16 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -66,12 +73,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -96,7 +105,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -125,6 +137,7 @@ private enum class ToolTab(val label: String) {
     SIGN("Sign"),
     COMPRESS("Clean"),
     SCAN("Scan"),
+    VERIFY("Verify"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -177,21 +190,124 @@ private fun shareSavedPdf(context: Context, uri: Uri) {
     }
 }
 
+private fun copyToClipboard(context: Context, label: String, text: String, toastMessage: String? = null) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, toastMessage ?: "$label copied", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun PdfPasswordPromptDialog(
+    fileName: String,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    val s = LocalStrings.current
+    var pw by remember { mutableStateOf("") }
+    var showPw by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(s.pwDialogTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(s.pwDialogDesc(fileName), fontSize = 13.sp)
+                OutlinedTextField(
+                    value = pw,
+                    onValueChange = { pw = it },
+                    label = { Text(s.pwFieldLabel) },
+                    singleLine = true,
+                    visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = showPw, onCheckedChange = { showPw = it })
+                    Text(s.pwShow, fontSize = 12.sp)
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(errorMessage, color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSubmit(pw) }) { Text(s.unlock) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
+        }
+    )
+}
+
+@Composable
+private fun LegalHandoffDialog(
+    result: LegalSignResult,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val s = LocalStrings.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(s.handoffTitle(result.stageNumber)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    s.handoffDesc(result.certificatePageNumbers.joinToString(", ")),
+                    fontSize = 12.sp,
+                    color = Color(0xFFCBD5E1),
+                )
+                if (result.recipientPassword.isNotBlank()) {
+                    Text(s.handoffOpenPwLbl, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            result.recipientPassword,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldAccent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { copyToClipboard(ctx, "Password", result.recipientPassword, s.copiedToast("PW")) }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = s.copyPw)
+                        }
+                    }
+                }
+                Text(s.handoffFpLbl, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        result.signerFingerprint,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = Color(0xFFA7F3D0),
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { copyToClipboard(ctx, "Fingerprint", result.signerFingerprint, s.copiedToast("Key")) }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = s.verCopyFp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text(s.done) }
+        }
+    )
+}
+
 @Composable
 private fun SavedPdfBar(uri: Uri?) {
     if (uri == null) return
     val ctx = LocalContext.current
+    val s = LocalStrings.current
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(onClick = { openSavedPdf(ctx, uri) }, modifier = Modifier.weight(1f)) {
             Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("View PDF")
+            Text(s.viewPdf)
         }
         OutlinedButton(onClick = { shareSavedPdf(ctx, uri) }, modifier = Modifier.weight(1f)) {
             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Share")
+            Text(s.share)
         }
     }
 }
@@ -199,90 +315,112 @@ private fun SavedPdfBar(uri: Uri?) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClearPdfAndroidApp() {
+    val ctx = LocalContext.current
     var activeTab by remember { mutableStateOf(ToolTab.ORGANIZE) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+    var language by remember { mutableStateOf(LanguagePrefs.load(ctx)) }
+    val strings = LanguagePrefs.stringsFor(language)
 
-    Scaffold(
-        containerColor = SlateBg,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = SlateSurface),
-                title = {
-                    Column {
-                        Text("ClearPDF", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("Zero Browser · Zero Internet Permission", fontSize = 11.sp, color = Color(0xFF94A3B8))
+    CompositionLocalProvider(LocalStrings provides strings) {
+        val s = LocalStrings.current
+        Scaffold(
+            containerColor = SlateBg,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = SlateSurface),
+                    title = {
+                        Column {
+                            Text("ClearPDF", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(s.appSubtitle, fontSize = 10.sp, color = Color(0xFF94A3B8), maxLines = 1)
+                        }
+                    },
+                    actions = {
+                        AssistChip(
+                            onClick = {
+                                val next = if (language == AppLanguage.EN) AppLanguage.ES else AppLanguage.EN
+                                language = next
+                                LanguagePrefs.save(ctx, next)
+                            },
+                            label = { Text(if (language == AppLanguage.EN) "EN/ES" else "ES/EN", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        AssistChip(
+                            onClick = { activeTab = ToolTab.VERIFY },
+                            label = { Text(s.chipVerify, color = if (activeTab == ToolTab.VERIFY) Color.White else EmeraldAccent, fontSize = 11.sp) },
+                            leadingIcon = { Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(15.dp)) },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        AssistChip(
+                            onClick = { showPrivacyDialog = true },
+                            label = { Text(s.chipZeroNet, color = EmeraldAccent, fontSize = 11.sp) },
+                            leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(15.dp)) },
+                        )
+                        Spacer(Modifier.width(4.dp))
                     }
-                },
-                actions = {
-                    AssistChip(
-                        onClick = { showPrivacyDialog = true },
-                        label = { Text("Zero Net", color = EmeraldAccent, fontSize = 12.sp) },
-                        leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(16.dp)) },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-            )
-        },
-        bottomBar = {
-            NavigationBar(containerColor = SlateSurface) {
-                val icons = mapOf(
-                    ToolTab.ORGANIZE to Icons.Default.Layers,
-                    ToolTab.REDACT to Icons.Default.VisibilityOff,
-                    ToolTab.SIGN to Icons.Default.Draw,
-                    ToolTab.COMPRESS to Icons.Default.Compress,
-                    ToolTab.SCAN to Icons.Default.CameraAlt,
-                )
-                ToolTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = activeTab == tab,
-                        onClick = { activeTab = tab },
-                        icon = { Icon(icons[tab]!!, contentDescription = tab.label) },
-                        label = { Text(tab.label, fontSize = 11.sp) },
-                    )
-                }
-            }
-        }
-    ) { padding ->
-        Box(modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
-            when (activeTab) {
-                ToolTab.ORGANIZE -> OrganizeScreen()
-                ToolTab.REDACT -> RedactScreen()
-                ToolTab.SIGN -> SignScreen()
-                ToolTab.COMPRESS -> CompressCleanScreen()
-                ToolTab.SCAN -> ScanScreen()
-            }
-        }
-    }
-
-    if (showPrivacyDialog) {
-        val ctx = LocalContext.current
-        val requestedPerms = remember {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
-            }
-            info.requestedPermissions?.toList().orEmpty()
-        }
-        val hasInternet = requestedPerms.any { it.contains("INTERNET", ignoreCase = true) }
-
-        AlertDialog(
-            onDismissRequest = { showPrivacyDialog = false },
-            title = { Text("OS-Enforced Zero-Network Proof") },
-            text = {
-                Text(
-                    "• INTERNET permission requested: ${if (hasInternet) "YES" else "NO (Physically blocked by Android OS)"}\n" +
-                        "• WebView / Browser engine used: NONE (Pure Jetpack Compose)\n" +
-                        "• Cloud Backup enabled: NO (allowBackup=false)\n" +
-                        "• File Access: Storage Access Framework only (only files you pick)\n\n" +
-                        "Android's kernel itself prevents ClearPDF from sending any data over Wi-Fi or cellular."
                 )
             },
-            confirmButton = {
-                TextButton(onClick = { showPrivacyDialog = false }) { Text("Close") }
+            bottomBar = {
+                NavigationBar(containerColor = SlateSurface) {
+                    val navTabs = listOf(ToolTab.ORGANIZE, ToolTab.REDACT, ToolTab.SIGN, ToolTab.COMPRESS, ToolTab.SCAN)
+                    val icons = mapOf(
+                        ToolTab.ORGANIZE to Icons.Default.Layers,
+                        ToolTab.REDACT to Icons.Default.VisibilityOff,
+                        ToolTab.SIGN to Icons.Default.Draw,
+                        ToolTab.COMPRESS to Icons.Default.Compress,
+                        ToolTab.SCAN to Icons.Default.CameraAlt,
+                    )
+                    val labels = mapOf(
+                        ToolTab.ORGANIZE to s.tabOrganize,
+                        ToolTab.REDACT to s.tabRedact,
+                        ToolTab.SIGN to s.tabSign,
+                        ToolTab.COMPRESS to s.tabClean,
+                        ToolTab.SCAN to s.tabScan,
+                    )
+                    navTabs.forEach { tab ->
+                        val lbl = labels[tab] ?: tab.label
+                        NavigationBarItem(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            icon = { Icon(icons[tab]!!, contentDescription = lbl) },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                        )
+                    }
+                }
             }
-        )
+        ) { padding ->
+            Box(modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
+                when (activeTab) {
+                    ToolTab.ORGANIZE -> OrganizeScreen()
+                    ToolTab.REDACT -> RedactScreen()
+                    ToolTab.SIGN -> SignScreen()
+                    ToolTab.COMPRESS -> CompressCleanScreen()
+                    ToolTab.SCAN -> ScanScreen()
+                    ToolTab.VERIFY -> VerifySecurityScreen()
+                }
+            }
+        }
+
+        if (showPrivacyDialog) {
+            val requestedPerms = remember {
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
+                }
+                info.requestedPermissions?.toList().orEmpty()
+            }
+            val hasInternet = requestedPerms.any { it.contains("INTERNET", ignoreCase = true) }
+
+            AlertDialog(
+                onDismissRequest = { showPrivacyDialog = false },
+                title = { Text(s.privacyTitle) },
+                text = { Text(s.privacyBody(hasInternet)) },
+                confirmButton = {
+                    TextButton(onClick = { showPrivacyDialog = false }) { Text(s.close) }
+                }
+            )
+        }
     }
 }
 
@@ -292,6 +430,7 @@ private fun ClearPdfAndroidApp() {
 @Composable
 private fun OrganizeScreen() {
     val ctx = LocalContext.current
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     val pages = remember { mutableStateListOf<OrganizedPageSpec>() }
     var stripMeta by remember { mutableStateOf(true) }
@@ -311,7 +450,7 @@ private fun OrganizeScreen() {
                     count++
                 }
             }
-            status = "Loaded $count page(s) locally."
+            status = s.orgLoaded(count)
         }
     }
 
@@ -323,7 +462,7 @@ private fun OrganizeScreen() {
             try {
                 withContext(Dispatchers.IO) { PdfEngine.buildOrganizedPdf(ctx, target, outUri, stripMeta) }
                 lastSavedUri = outUri
-                status = "Exported ${target.size} page(s) locally."
+                status = s.orgExported(target.size)
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             }
@@ -331,14 +470,14 @@ private fun OrganizeScreen() {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text("Organize, Merge & Split", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Merge PDFs, reorder, rotate, delete, or extract selected pages.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text(s.orgTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(s.orgSubtitle, color = Color(0xFF94A3B8), fontSize = 13.sp)
         Spacer(Modifier.height(10.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { pickPdfs.launch(arrayOf("application/pdf")) }) { Text("+ Add PDFs") }
+            Button(onClick = { pickPdfs.launch(arrayOf("application/pdf")) }) { Text(s.orgAddPdfs) }
             if (pages.isNotEmpty()) {
-                OutlinedButton(onClick = { pages.clear(); status = null; lastSavedUri = null }) { Text("Clear") }
+                OutlinedButton(onClick = { pages.clear(); status = null; lastSavedUri = null }) { Text(s.clear) }
             }
         }
 
@@ -351,21 +490,21 @@ private fun OrganizeScreen() {
         if (pages.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = stripMeta, onCheckedChange = { stripMeta = it })
-                Text("Strip hidden metadata", fontSize = 13.sp)
+                Text(s.orgStripMeta, fontSize = 13.sp)
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     exportOnlySelected = false
                     savePdf.launch("clearpdf-organized.pdf")
-                }) { Text("Export All (${pages.size})") }
+                }) { Text(s.orgExportAll(pages.size)) }
 
                 val selCount = pages.count { it.selected }
                 if (selCount > 0) {
                     OutlinedButton(onClick = {
                         exportOnlySelected = true
                         savePdf.launch("clearpdf-extracted.pdf")
-                    }) { Text("Extract ($selCount)") }
+                    }) { Text(s.orgExtract(selCount)) }
                 }
             }
 
@@ -384,7 +523,7 @@ private fun OrganizeScreen() {
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("#${idx + 1} · ${item.sourceName}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text("Page ${item.pageIndex + 1} · Rot ${item.rotation}°", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                Text(s.orgPageRot(item.pageIndex + 1, item.rotation), color = Color(0xFF94A3B8), fontSize = 12.sp)
                             }
                             IconButton(enabled = idx > 0, onClick = {
                                 val moved = pages.removeAt(idx)
@@ -414,6 +553,7 @@ private fun OrganizeScreen() {
 @Composable
 private fun RedactScreen() {
     val ctx = LocalContext.current
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var numPages by remember { mutableIntStateOf(0) }
@@ -435,7 +575,7 @@ private fun RedactScreen() {
             pageIdx = 0
             boxesByPage = emptyMap()
             lastSavedUri = null
-            status = "Drag finger across sensitive text to draw black redaction boxes."
+            status = s.redDragHint
         }
     }
 
@@ -451,7 +591,7 @@ private fun RedactScreen() {
             try {
                 withContext(Dispatchers.IO) { PdfEngine.applyTrueRedactions(ctx, src, boxesByPage, outUri, true) }
                 lastSavedUri = outUri
-                status = "Saved redacted PDF (redacted pages permanently pixel-burned)."
+                status = s.redSaved
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             }
@@ -462,18 +602,18 @@ private fun RedactScreen() {
     val curBoxes = boxesByPage[pageIdx].orEmpty()
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("True Pixel-Burn Redact", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Redacted pages are flattened with solid black pixels—destroying underlying text.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text(s.redTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(s.redSubtitle, color = Color(0xFF94A3B8), fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { openPdf.launch(arrayOf("application/pdf")) }) { Text("Open PDF") }
+            Button(onClick = { openPdf.launch(arrayOf("application/pdf")) }) { Text(s.openPdf) }
             if (pdfUri != null) {
                 OutlinedButton(enabled = curBoxes.isNotEmpty(), onClick = {
                     boxesByPage = boxesByPage + (pageIdx to curBoxes.dropLast(1))
-                }) { Text("Undo") }
+                }) { Text(s.undo) }
                 Button(enabled = totalBoxes > 0, onClick = { saveRedacted.launch("clearpdf-redacted.pdf") }) {
-                    Text("Export ($totalBoxes)")
+                    Text(s.redExport(totalBoxes))
                 }
             }
         }
@@ -487,9 +627,9 @@ private fun RedactScreen() {
         if (pdfUri != null && previewBmp != null) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(enabled = pageIdx > 0, onClick = { pageIdx-- }) { Text("Prev") }
-                Text("Page ${pageIdx + 1} / $numPages", fontWeight = FontWeight.SemiBold)
-                OutlinedButton(enabled = pageIdx < numPages - 1, onClick = { pageIdx++ }) { Text("Next") }
+                OutlinedButton(enabled = pageIdx > 0, onClick = { pageIdx-- }) { Text(s.prev) }
+                Text(s.redPageOf(pageIdx + 1, numPages), fontWeight = FontWeight.SemiBold)
+                OutlinedButton(enabled = pageIdx < numPages - 1, onClick = { pageIdx++ }) { Text(s.next) }
             }
             Spacer(Modifier.height(8.dp))
 
@@ -555,13 +695,19 @@ private fun RedactScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Sign & Fill (with live PDF preview + tap-to-place)
+// 3. Sign & Legal Seal (with optional Password Protection + Photo ID + Seal)
 // ---------------------------------------------------------------------------
 @Composable
 private fun SignScreen() {
     val ctx = LocalContext.current
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
+    var pdfPassword by remember { mutableStateOf<String?>(null) }
+    var pendingLockedUri by remember { mutableStateOf<Uri?>(null) }
+    var pwPromptError by remember { mutableStateOf<String?>(null) }
+    var incomingReport by remember { mutableStateOf<VerificationReport?>(null) }
+
     var numPages by remember { mutableIntStateOf(0) }
     var pageIdx by remember { mutableIntStateOf(0) }
     var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
@@ -576,20 +722,86 @@ private fun SignScreen() {
     var status by remember { mutableStateOf<String?>(null) }
     var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
 
-    val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    // Optional Password-Secured Legal PDF controls (index-based so language switching keeps selection!)
+    var legalMode by remember { mutableStateOf(false) }
+    var signerRoleIdx by remember { mutableIntStateOf(0) }
+    var signerName by remember { mutableStateOf("") }
+    var idTypeIdx by remember { mutableIntStateOf(0) }
+    var idRef by remember { mutableStateOf("") }
+    var idDocUri by remember { mutableStateOf<Uri?>(null) }
+    var idDocName by remember { mutableStateOf<String?>(null) }
+    var pendingIdCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var watermarkId by remember { mutableStateOf(true) }
+    var recipientPw by remember { mutableStateOf("") }
+    var ownerPw by remember { mutableStateOf("") }
+    var allowPrint by remember { mutableStateOf(true) }
+    var handoffResult by remember { mutableStateOf<LegalSignResult?>(null) }
+
+    val roleOptions = listOf(s.roleProvider, s.roleRecipient, s.roleCoSigner, s.roleWitness)
+    val idOptions = listOf(s.idDl, s.idPassport, s.idNational, s.idOther)
+    val signerRole = roleOptions[signerRoleIdx.coerceIn(0, roleOptions.lastIndex)]
+    val idType = idOptions[idTypeIdx.coerceIn(0, idOptions.lastIndex)]
+
+    fun loadOpenedPdf(uri: Uri, password: String?) {
         scope.launch {
-            numPages = withContext(Dispatchers.IO) { PdfEngine.getPageCount(ctx, uri) }
-            pdfUri = uri
-            pageIdx = 0
-            lastSavedUri = null
-            status = "Tap anywhere on the page preview below to move your signature."
+            try {
+                val n = withContext(Dispatchers.IO) { PdfEngine.getPageCount(ctx, uri, password) }
+                val rep = withContext(Dispatchers.IO) {
+                    try {
+                        PdfEngine.verifyLegalPdf(ctx, uri, password)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                pdfUri = uri
+                pdfPassword = password
+                numPages = n
+                pageIdx = 0
+                lastSavedUri = null
+                incomingReport = rep
+                if (rep != null && rep.status == "VALID" && rep.stages.isNotEmpty()) {
+                    signerRoleIdx = 1
+                    legalMode = true
+                    if (recipientPw.isBlank()) recipientPw = LegalSecurity.generateDocumentPassword()
+                }
+                status = s.signTapHint
+            } catch (e: Exception) {
+                status = "Error: ${e.message}"
+            }
         }
     }
 
-    LaunchedEffect(pdfUri, pageIdx) {
+    val openPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val encrypted = withContext(Dispatchers.IO) { PdfEngine.isPdfEncrypted(ctx, uri) }
+            if (encrypted) {
+                pendingLockedUri = uri
+                pwPromptError = null
+            } else {
+                loadOpenedPdf(uri, null)
+            }
+        }
+    }
+
+    val takeIdPhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingIdCameraUri
+        if (ok && uri != null) {
+            idDocUri = uri
+            idDocName = "Camera Photo ID"
+        }
+    }
+
+    val pickIdDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            idDocUri = uri
+            idDocName = queryDisplayName(ctx, uri)
+        }
+    }
+
+    LaunchedEffect(pdfUri, pdfPassword, pageIdx) {
         val uri = pdfUri ?: return@LaunchedEffect
-        previewBmp = withContext(Dispatchers.IO) { PdfEngine.renderPageBitmap(ctx, uri, pageIdx, 900) }
+        previewBmp = withContext(Dispatchers.IO) { PdfEngine.renderPageBitmap(ctx, uri, pageIdx, 900, pdfPassword) }
     }
 
     fun renderSignatureBitmap(): Bitmap? {
@@ -621,29 +833,105 @@ private fun SignScreen() {
         val sigBmp = renderSignatureBitmap()
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    PdfEngine.applySignatureToPage(ctx, src, pageIdx, sigBmp, posX, posY, sigWidth, extraText, outUri)
+                if (!legalMode) {
+                    withContext(Dispatchers.IO) {
+                        PdfEngine.applySignatureToPage(ctx, src, pageIdx, sigBmp, posX, posY, sigWidth, extraText, outUri, false, pdfPassword)
+                    }
+                    lastSavedUri = outUri
+                    status = s.signSavedPlain
+                } else {
+                    val attachedId = idDocUri ?: error(s.signNoIdYet)
+                    val pwToUse = recipientPw.trim().ifBlank { LegalSecurity.generateDocumentPassword().also { recipientPw = it } }
+                    val cfg = LegalSignConfig(
+                        signerName = signerName.trim(),
+                        signerRole = signerRole,
+                        idType = idType,
+                        idDocumentUri = attachedId,
+                        idReference = idRef.trim(),
+                        watermarkId = watermarkId,
+                        recipientPassword = pwToUse,
+                        ownerPassword = ownerPw.trim(),
+                        allowPrinting = allowPrint,
+                    )
+                    val res = withContext(Dispatchers.IO) {
+                        PdfEngine.applyLegalSignatureToPage(
+                            ctx, src, pageIdx, sigBmp, posX, posY, sigWidth, extraText, outUri, cfg, pdfPassword, true
+                        )
+                    }
+                    lastSavedUri = outUri
+                    handoffResult = res
+                    status = s.signSavedLegal(res.stageNumber)
                 }
-                sigBmp?.recycle()
-                lastSavedUri = outUri
-                status = "Saved signed PDF locally!"
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
+            } finally {
+                sigBmp?.recycle()
             }
         }
     }
 
+    pendingLockedUri?.let { lockedUri ->
+        PdfPasswordPromptDialog(
+            fileName = queryDisplayName(ctx, lockedUri),
+            errorMessage = pwPromptError,
+            onDismiss = { pendingLockedUri = null; pwPromptError = null },
+            onSubmit = { enteredPw ->
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { PdfEngine.verifyPdfPassword(ctx, lockedUri, enteredPw) }
+                    if (ok) {
+                        pendingLockedUri = null
+                        pwPromptError = null
+                        loadOpenedPdf(lockedUri, enteredPw)
+                    } else {
+                        pwPromptError = s.pwWrong
+                    }
+                }
+            }
+        )
+    }
+
+    handoffResult?.let { res ->
+        LegalHandoffDialog(result = res, onDismiss = { handoffResult = null })
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Sign & Fill", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Open a PDF, draw your signature, and tap anywhere on the page to place it.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text(s.signTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(s.signSubtitle, color = Color(0xFF94A3B8), fontSize = 13.sp)
         Spacer(Modifier.height(8.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { openPdf.launch(arrayOf("application/pdf")) }) { Text("Open PDF") }
+            Button(onClick = { openPdf.launch(arrayOf("application/pdf")) }) { Text(s.openPdf) }
             if (pdfUri != null) {
-                OutlinedButton(enabled = pageIdx > 0, onClick = { pageIdx-- }) { Text("Prev") }
+                OutlinedButton(enabled = pageIdx > 0, onClick = { pageIdx-- }) { Text(s.prev) }
                 Text("p.${pageIdx + 1}/$numPages", modifier = Modifier.align(Alignment.CenterVertically))
-                OutlinedButton(enabled = pageIdx < numPages - 1, onClick = { pageIdx++ }) { Text("Next") }
+                OutlinedButton(enabled = pageIdx < numPages - 1, onClick = { pageIdx++ }) { Text(s.next) }
+            }
+        }
+
+        incomingReport?.let { rep ->
+            if (rep.status == "VALID" && rep.stages.isNotEmpty()) {
+                val last = rep.stages.last()
+                Spacer(Modifier.height(8.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF064E3B)), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        s.signBannerValid(last.stageNumber, last.signerName, last.signerRole, last.keyFingerprint),
+                        color = Color(0xFFA7F3D0),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            } else if (rep.status == "TAMPERED") {
+                Spacer(Modifier.height(8.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF7F1D1D)), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        s.signBannerTampered,
+                        color = Color(0xFFFECACA),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
             }
         }
 
@@ -716,13 +1004,13 @@ private fun SignScreen() {
         }
 
         Spacer(Modifier.height(10.dp))
-        Text("Signature Pad (draw here):", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(s.signPadHeading, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Spacer(Modifier.height(4.dp))
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(150.dp)
+                .height(140.dp)
                 .background(Color.White, RoundedCornerShape(10.dp))
                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
                 .onSizeChanged { padSize = it }
@@ -755,31 +1043,159 @@ private fun SignScreen() {
         }
 
         Spacer(Modifier.height(6.dp))
-        OutlinedButton(onClick = { strokes.clear(); currentStroke = emptyList() }) { Text("Clear Pad") }
+        OutlinedButton(onClick = { strokes.clear(); currentStroke = emptyList() }) { Text(s.signClearPad) }
 
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             value = extraText,
             onValueChange = { extraText = it },
-            label = { Text("Date / Text Below Signature") },
+            label = { Text(s.signDateTextLabel) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
 
         Spacer(Modifier.height(8.dp))
-        Text("Signature Width (${(sigWidth * 100).toInt()}%)", fontSize = 12.sp)
+        Text(s.signWidthLabel((sigWidth * 100).toInt()), fontSize = 12.sp)
         Slider(value = sigWidth, onValueChange = { sigWidth = it }, valueRange = 0.15f..0.65f)
-        Text("Fine-Tune X (${(posX * 100).toInt()}%) / Y (${(posY * 100).toInt()}%)", fontSize = 12.sp)
+        Text(s.signFineTuneLabel((posX * 100).toInt(), (posY * 100).toInt()), fontSize = 12.sp)
         Slider(value = posX, onValueChange = { posX = it }, valueRange = 0.02f..0.75f)
         Slider(value = posY, onValueChange = { posY = it }, valueRange = 0.02f..0.86f)
 
-        val ready = pdfUri != null && (strokes.isNotEmpty() || extraText.isNotBlank())
+        Spacer(Modifier.height(10.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = SlateSurface2), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(s.signLegalTitle, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(s.signLegalSub, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                    }
+                    Switch(
+                        checked = legalMode,
+                        onCheckedChange = { enabled ->
+                            legalMode = enabled
+                            if (enabled && recipientPw.isBlank()) {
+                                recipientPw = LegalSecurity.generateDocumentPassword()
+                            }
+                        }
+                    )
+                }
+
+                if (legalMode) {
+                    Text(s.signRoleHeading, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    ) {
+                        roleOptions.forEachIndexed { idx, r ->
+                            FilterChip(selected = signerRoleIdx == idx, onClick = { signerRoleIdx = idx }, label = { Text(r, fontSize = 11.sp) })
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = signerName,
+                        onValueChange = { signerName = it },
+                        label = { Text(s.signNameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text(s.signIdHeading, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    ) {
+                        idOptions.forEachIndexed { idx, t ->
+                            FilterChip(selected = idTypeIdx == idx, onClick = { idTypeIdx = idx }, label = { Text(t, fontSize = 11.sp) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = idRef,
+                        onValueChange = { idRef = it },
+                        label = { Text(s.signIdRefLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val dir = File(ctx.cacheDir, "id_scans").apply { mkdirs() }
+                                val f = File(dir, "id_${System.currentTimeMillis()}.jpg")
+                                val u = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+                                pendingIdCameraUri = u
+                                takeIdPhoto.launch(u)
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(s.signCameraId, fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { pickIdDoc.launch(arrayOf("image/*", "application/pdf")) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text(s.signPickId, fontSize = 11.sp) }
+                    }
+                    Text(
+                        idDocName?.let { s.signIdAttached(it) } ?: s.signNoIdYet,
+                        color = if (idDocUri != null) EmeraldAccent else Color(0xFFFDE68A),
+                        fontSize = 12.sp,
+                    )
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = watermarkId, onCheckedChange = { watermarkId = it })
+                        Text(s.signWatermarkId, fontSize = 12.sp)
+                    }
+
+                    OutlinedTextField(
+                        value = recipientPw,
+                        onValueChange = { recipientPw = it },
+                        label = { Text(s.signRecPwLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { recipientPw = LegalSecurity.generateDocumentPassword() }) {
+                            Text(s.issueRandomPw, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            enabled = recipientPw.isNotBlank(),
+                            onClick = { copyToClipboard(ctx, "Password", recipientPw, s.copiedToast("PW")) }
+                        ) { Text(s.copyPw, fontSize = 12.sp) }
+                    }
+
+                    OutlinedTextField(
+                        value = ownerPw,
+                        onValueChange = { ownerPw = it },
+                        label = { Text(s.signOwnerPwLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = allowPrint, onCheckedChange = { allowPrint = it })
+                        Text(s.signAllowPrint, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        val ready = pdfUri != null &&
+            (strokes.isNotEmpty() || extraText.isNotBlank()) &&
+            (!legalMode || (signerName.isNotBlank() && idDocUri != null && recipientPw.isNotBlank()))
         Button(
             enabled = ready,
-            onClick = { saveSigned.launch("clearpdf-signed.pdf") },
+            onClick = {
+                val fname = if (legalMode) "clearpdf-legal-protected.pdf" else "clearpdf-signed.pdf"
+                saveSigned.launch(fname)
+            },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (pdfUri == null) "Open a PDF Above First" else "Flatten & Save Signed PDF")
+            Text(
+                when {
+                    pdfUri == null -> s.signBtnNeedPdf
+                    legalMode -> s.signBtnLegal
+                    else -> s.signBtnPlain
+                }
+            )
         }
     }
 }
@@ -790,6 +1206,7 @@ private fun SignScreen() {
 @Composable
 private fun CompressCleanScreen() {
     val ctx = LocalContext.current
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
     var audit by remember { mutableStateOf<PdfMetadataAudit?>(null) }
@@ -824,7 +1241,7 @@ private fun CompressCleanScreen() {
                     }
                 }
                 lastSavedUri = outUri
-                status = "Saved! ${PdfEngine.formatBytes(oldSz)} → ${PdfEngine.formatBytes(newSz)}"
+                status = s.cleanSavedResult(PdfEngine.formatBytes(oldSz), PdfEngine.formatBytes(newSz))
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             }
@@ -832,21 +1249,21 @@ private fun CompressCleanScreen() {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Compress & Clean Metadata", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Inspect hidden metadata, scrub it losslessly, or shrink bulky scans.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text(s.cleanTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(s.cleanSubtitle, color = Color(0xFF94A3B8), fontSize = 13.sp)
         Spacer(Modifier.height(10.dp))
 
-        Button(onClick = { openPdf.launch(arrayOf("application/pdf")) }) { Text("Open PDF to Inspect") }
+        Button(onClick = { openPdf.launch(arrayOf("application/pdf")) }) { Text(s.cleanOpenBtn) }
 
         audit?.let { m ->
             Spacer(Modifier.height(12.dp))
             Card(colors = CardDefaults.cardColors(containerColor = SlateSurface2), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${m.pageCount} page(s) · ${PdfEngine.formatBytes(m.fileSize)}", fontWeight = FontWeight.Bold)
-                    Text("Title: ${m.title.ifBlank { "(empty)" }}", fontSize = 13.sp)
-                    Text("Author: ${m.author.ifBlank { "(empty)" }}", fontSize = 13.sp)
-                    Text("Creator: ${m.creator.ifBlank { "(empty)" }}", fontSize = 13.sp)
-                    Text("Producer: ${m.producer.ifBlank { "(empty)" }}", fontSize = 13.sp)
+                    Text(s.cleanMetaPagesSize(m.pageCount, PdfEngine.formatBytes(m.fileSize)), fontWeight = FontWeight.Bold)
+                    Text("${s.cleanLblTitle}: ${m.title.ifBlank { s.cleanEmpty }}", fontSize = 13.sp)
+                    Text("${s.cleanLblAuthor}: ${m.author.ifBlank { s.cleanEmpty }}", fontSize = 13.sp)
+                    Text("${s.cleanLblCreator}: ${m.creator.ifBlank { s.cleanEmpty }}", fontSize = 13.sp)
+                    Text("${s.cleanLblProducer}: ${m.producer.ifBlank { s.cleanEmpty }}", fontSize = 13.sp)
                 }
             }
 
@@ -854,18 +1271,18 @@ private fun CompressCleanScreen() {
             Button(
                 onClick = { actionMode = "strip"; saveOut.launch("clearpdf-clean.pdf") },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Strip Metadata Only (Lossless)") }
+            ) { Text(s.cleanStripBtn) }
 
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { actionMode = "small"; saveOut.launch("clearpdf-small.pdf") },
                     modifier = Modifier.weight(1f),
-                ) { Text("Compress Small") }
+                ) { Text(s.cleanSmallBtn) }
                 OutlinedButton(
                     onClick = { actionMode = "balanced"; saveOut.launch("clearpdf-balanced.pdf") },
                     modifier = Modifier.weight(1f),
-                ) { Text("Compress Balanced") }
+                ) { Text(s.cleanBalancedBtn) }
             }
         }
 
@@ -878,11 +1295,260 @@ private fun CompressCleanScreen() {
 }
 
 // ---------------------------------------------------------------------------
+// 6. Verify & Legal Security (Verify Sealed PDF + Signer Key + Optional Lock)
+// ---------------------------------------------------------------------------
+@Composable
+private fun VerifySecurityScreen() {
+    val ctx = LocalContext.current
+    val s = LocalStrings.current
+    val scope = rememberCoroutineScope()
+    var identity by remember { mutableStateOf(LegalSecurity.loadOrCreateSignerIdentity(ctx)) }
+    var report by remember { mutableStateOf<VerificationReport?>(null) }
+    var verifiedFileName by remember { mutableStateOf<String?>(null) }
+    var verifyError by remember { mutableStateOf<String?>(null) }
+    var pendingVerifyUri by remember { mutableStateOf<Uri?>(null) }
+    var verifyPwError by remember { mutableStateOf<String?>(null) }
+
+    var lockUri by remember { mutableStateOf<Uri?>(null) }
+    var lockInputPw by remember { mutableStateOf<String?>(null) }
+    var pendingLockUri by remember { mutableStateOf<Uri?>(null) }
+    var lockPwError by remember { mutableStateOf<String?>(null) }
+    var lockRecPw by remember { mutableStateOf(LegalSecurity.generateDocumentPassword()) }
+    var lockOwnerPw by remember { mutableStateOf("") }
+    var lockStatus by remember { mutableStateOf<String?>(null) }
+    var lastLockedUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun runVerify(uri: Uri, password: String?) {
+        scope.launch {
+            try {
+                val rep = withContext(Dispatchers.IO) { PdfEngine.verifyLegalPdf(ctx, uri, password) }
+                report = rep
+                verifiedFileName = queryDisplayName(ctx, uri)
+                verifyError = null
+            } catch (e: Exception) {
+                verifyError = "Error: ${e.message}"
+            }
+        }
+    }
+
+    val pickVerifyPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val enc = withContext(Dispatchers.IO) { PdfEngine.isPdfEncrypted(ctx, uri) }
+            if (enc) {
+                pendingVerifyUri = uri
+                verifyPwError = null
+            } else {
+                runVerify(uri, null)
+            }
+        }
+    }
+
+    val pickLockPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val enc = withContext(Dispatchers.IO) { PdfEngine.isPdfEncrypted(ctx, uri) }
+            if (enc) {
+                pendingLockUri = uri
+                lockPwError = null
+            } else {
+                lockUri = uri
+                lockInputPw = null
+                lockStatus = s.verSelectedLock(queryDisplayName(ctx, uri))
+            }
+        }
+    }
+
+    val saveLocked = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outUri ->
+        val src = lockUri ?: return@rememberLauncherForActivityResult
+        if (outUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val (uPw, _) = withContext(Dispatchers.IO) {
+                    PdfEngine.protectPdfWithPassword(ctx, src, outUri, lockRecPw.trim(), lockOwnerPw.trim().ifBlank { null }, lockInputPw, true)
+                }
+                copyToClipboard(ctx, "Password", uPw, s.copiedToast("PW"))
+                lastLockedUri = outUri
+                lockStatus = s.verSavedLock
+            } catch (e: Exception) {
+                lockStatus = "Error: ${e.message}"
+            }
+        }
+    }
+
+    pendingVerifyUri?.let { u ->
+        PdfPasswordPromptDialog(
+            fileName = queryDisplayName(ctx, u),
+            errorMessage = verifyPwError,
+            onDismiss = { pendingVerifyUri = null; verifyPwError = null },
+            onSubmit = { pw ->
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { PdfEngine.verifyPdfPassword(ctx, u, pw) }
+                    if (ok) {
+                        pendingVerifyUri = null
+                        verifyPwError = null
+                        runVerify(u, pw)
+                    } else {
+                        verifyPwError = s.pwWrong
+                    }
+                }
+            }
+        )
+    }
+
+    pendingLockUri?.let { u ->
+        PdfPasswordPromptDialog(
+            fileName = queryDisplayName(ctx, u),
+            errorMessage = lockPwError,
+            onDismiss = { pendingLockUri = null; lockPwError = null },
+            onSubmit = { pw ->
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { PdfEngine.verifyPdfPassword(ctx, u, pw) }
+                    if (ok) {
+                        pendingLockUri = null
+                        lockPwError = null
+                        lockUri = u
+                        lockInputPw = pw
+                        lockStatus = s.verUnlockedLock(queryDisplayName(ctx, u))
+                    } else {
+                        lockPwError = s.pwWrong
+                    }
+                }
+            }
+        )
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(s.verTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(s.verSubtitle, color = Color(0xFF94A3B8), fontSize = 13.sp)
+
+        Button(onClick = { pickVerifyPdf.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(s.verOpenBtn)
+        }
+
+        verifyError?.let { Text(it, color = Color(0xFFFCA5A5), fontSize = 13.sp) }
+
+        report?.let { rep ->
+            val bg = when (rep.status) {
+                "VALID" -> Color(0xFF064E3B)
+                "TAMPERED" -> Color(0xFF7F1D1D)
+                else -> SlateSurface2
+            }
+            val fg = when (rep.status) {
+                "VALID" -> Color(0xFFA7F3D0)
+                "TAMPERED" -> Color(0xFFFECACA)
+                else -> Color(0xFFFDE68A)
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = bg), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        when (rep.status) {
+                            "VALID" -> s.verBadgeValid
+                            "TAMPERED" -> s.verBadgeTampered
+                            else -> s.verBadgeUnsigned
+                        },
+                        color = fg,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                    )
+                    Text(rep.summary, color = fg, fontSize = 12.sp)
+                    Text(
+                        "${verifiedFileName.orEmpty()} · ${rep.totalPages} · " +
+                            (if (rep.encrypted) s.verEncrypted else s.verUnencrypted) +
+                            if (rep.permissionsRestricted) s.verEditsLocked else "",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+
+            rep.stages.forEach { st ->
+                Card(colors = CardDefaults.cardColors(containerColor = SlateSurface2), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            s.verStageLine(st.stageNumber, st.signerRole, st.passed),
+                            fontWeight = FontWeight.Bold,
+                            color = if (st.passed) EmeraldAccent else Color(0xFFFCA5A5),
+                            fontSize = 14.sp,
+                        )
+                        Text(s.verSignerLine(st.signerName), fontSize = 13.sp)
+                        Text(
+                            s.verIdLine(st.idType, st.idReference, st.idPageIndices.joinToString(", ") { (it + 1).toString() }),
+                            fontSize = 12.sp,
+                        )
+                        Text(s.verUtcLine(st.signedAtUtc), fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        Text(s.verKeyLine(st.keyFingerprint), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color(0xFFA7F3D0))
+                        Text(
+                            s.verChecksLine(st.signatureValid, st.idPageIntact, st.contractPagesIntact),
+                            fontSize = 11.sp,
+                            color = Color(0xFFCBD5E1),
+                        )
+                        st.notes.forEach { n -> Text("• $n", fontSize = 11.sp, color = Color(0xFFFDE68A)) }
+                    }
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = SlateSurface2), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(s.verKeyHeading, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(s.verKeyDesc, fontSize = 12.sp, color = Color(0xFF94A3B8))
+                Text(identity.fingerprint, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = Color(0xFFA7F3D0), fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { copyToClipboard(ctx, "Key Fingerprint", identity.fingerprint, s.copiedToast("Key")) }) {
+                        Text(s.verCopyFp, fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = { identity = LegalSecurity.loadOrCreateSignerIdentity(ctx, forceRegenerate = true) }) {
+                        Text(s.verRotateKey, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = SlateSurface2), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(s.verLockHeading, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(s.verLockDesc, fontSize = 12.sp, color = Color(0xFF94A3B8))
+                OutlinedButton(onClick = { pickLockPdf.launch(arrayOf("application/pdf")) }) { Text(s.verChooseLock) }
+                lockStatus?.let { Text(it, color = EmeraldAccent, fontSize = 12.sp) }
+                OutlinedTextField(
+                    value = lockRecPw,
+                    onValueChange = { lockRecPw = it },
+                    label = { Text(s.signRecPwLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { lockRecPw = LegalSecurity.generateDocumentPassword() }) { Text(s.issuePw, fontSize = 12.sp) }
+                    OutlinedButton(onClick = { copyToClipboard(ctx, "Password", lockRecPw, s.copiedToast("PW")) }) { Text(s.copyPw, fontSize = 12.sp) }
+                }
+                OutlinedTextField(
+                    value = lockOwnerPw,
+                    onValueChange = { lockOwnerPw = it },
+                    label = { Text(s.signOwnerPwLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    enabled = lockUri != null && lockRecPw.isNotBlank(),
+                    onClick = { saveLocked.launch("clearpdf-protected.pdf") },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(s.verEncryptBtn) }
+                SavedPdfBar(lastLockedUri)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 5. Scan / Camera to PDF (with EXIF auto-upright + live scan thumbnail)
 // ---------------------------------------------------------------------------
 @Composable
 private fun ScanScreen() {
     val ctx = LocalContext.current
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     val scans = remember { mutableStateListOf<ScanPageItem>() }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -893,13 +1559,13 @@ private fun ScanScreen() {
         val uri = pendingCameraUri
         if (ok && uri != null) {
             scans.add(ScanPageItem(UUID.randomUUID().toString(), uri))
-            status = "Captured scan #${scans.size} (auto-oriented upright)."
+            status = s.scanCaptured(scans.size)
         }
     }
 
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { scans.add(ScanPageItem(UUID.randomUUID().toString(), it)) }
-        if (uris.isNotEmpty()) status = "Added ${uris.size} photo(s)."
+        if (uris.isNotEmpty()) status = s.scanAddedPhotos(uris.size)
     }
 
     val saveScanPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outUri ->
@@ -908,7 +1574,7 @@ private fun ScanScreen() {
             try {
                 withContext(Dispatchers.IO) { PdfEngine.buildPdfFromScans(ctx, scans.toList(), outUri) }
                 lastSavedUri = outUri
-                status = "Exported ${scans.size}-page upright PDF!"
+                status = s.scanExported(scans.size)
             } catch (e: Exception) {
                 status = "Error: ${e.message}"
             }
@@ -924,18 +1590,18 @@ private fun ScanScreen() {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text("Scan / Camera to PDF", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        Text("Snap receipts or handouts offline—auto-oriented upright with Document B&W whitening.", color = Color(0xFF94A3B8), fontSize = 13.sp)
+        Text(s.scanTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(s.scanSubtitle, color = Color(0xFF94A3B8), fontSize = 13.sp)
         Spacer(Modifier.height(10.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { launchCamera() }) { Text("Take Photo") }
-            OutlinedButton(onClick = { pickImages.launch(arrayOf("image/*")) }) { Text("Gallery") }
+            Button(onClick = { launchCamera() }) { Text(s.scanTakePhoto) }
+            OutlinedButton(onClick = { pickImages.launch(arrayOf("image/*")) }) { Text(s.scanGallery) }
             if (scans.isNotEmpty()) {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
                     onClick = { saveScanPdf.launch("clearpdf-scan.pdf") }
-                ) { Text("Save PDF (${scans.size})") }
+                ) { Text(s.scanSavePdf(scans.size)) }
             }
         }
 
@@ -947,7 +1613,7 @@ private fun ScanScreen() {
 
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-            itemsIndexed(scans, key = { _, s -> s.id }) { idx, scan ->
+            itemsIndexed(scans, key = { _, item -> item.id }) { idx, scan ->
                 var thumb by remember(scan.id, scan.filter, scan.rotation) { mutableStateOf<Bitmap?>(null) }
                 LaunchedEffect(scan.id, scan.filter, scan.rotation) {
                     thumb = withContext(Dispatchers.IO) {
@@ -970,7 +1636,7 @@ private fun ScanScreen() {
                                 )
                                 Spacer(Modifier.width(10.dp))
                             }
-                            Text("Page #${idx + 1} · Rot ${scan.rotation}°", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(s.scanPageRot(idx + 1, scan.rotation), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             IconButton(onClick = { scans[idx] = scan.copy(rotation = (scan.rotation + 90) % 360) }) {
                                 Icon(Icons.Default.RotateRight, contentDescription = "Rotate")
                             }
@@ -981,10 +1647,16 @@ private fun ScanScreen() {
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ScanFilter.entries.forEach { f ->
+                                val fLabel = when (f) {
+                                    ScanFilter.DOCUMENT_BW -> s.filterDocBw
+                                    ScanFilter.BOOST -> s.filterBoost
+                                    ScanFilter.GRAYSCALE -> s.filterGray
+                                    ScanFilter.ORIGINAL -> s.filterOrig
+                                }
                                 FilterChip(
                                     selected = scan.filter == f,
                                     onClick = { scans[idx] = scan.copy(filter = f) },
-                                    label = { Text(f.label, fontSize = 11.sp) }
+                                    label = { Text(fLabel, fontSize = 11.sp) }
                                 )
                             }
                         }
