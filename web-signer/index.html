@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' blob: data:; font-src 'self'; object-src 'none'; base-uri 'self';"
+  />
+  <title>ClearPDF Web Signer — Zero-Server Legal PDF Counter-Signer &amp; Verifier</title>
+  <meta
+    name="description"
+    content="100% local, zero-upload browser counter-signer &amp; verifier for ClearPDF Password-Secured Legal PDFs. Unlock with password, verify signatures, attach Photo ID, and seal with AES-256 + ECDSA P-256."
+  />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface2: #1e293b;
+      --border: #334155;
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #10b981;
+      --accent-dark: #052e16;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand-left { display: flex; flex-direction: column; gap: 2px; }
+    .brand-title { font-size: 1.15rem; font-weight: 700; letter-spacing: 0.01em; }
+    .brand-sub { font-size: 0.8rem; color: var(--muted); }
+    .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .lang-pill {
+      display: inline-flex;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .lang-pill button {
+      border: none;
+      background: transparent;
+      color: var(--fg);
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .lang-pill button.active {
+      background: var(--accent);
+      color: var(--accent-dark);
+    }
+    .csp-badge {
+      background: #064e3b;
+      color: #6ee7b7;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+    .back-link {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.82rem;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .back-link:hover { color: var(--fg); border-color: var(--accent); }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      padding: 12px 18px 0;
+      max-width: 1320px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .tab-btn {
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-bottom: none;
+      padding: 10px 18px;
+      font-size: 0.92rem;
+      font-weight: 700;
+      border-radius: 10px 10px 0 0;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--surface2);
+      color: #6ee7b7;
+      border-color: var(--accent);
+    }
+
+    main {
+      flex: 1;
+      max-width: 1320px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 0 18px 24px;
+    }
+    .grid-sign {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 390px;
+      gap: 14px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 0 12px 12px 12px;
+      padding: 14px;
+    }
+    .grid-verify {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 380px;
+      gap: 14px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 0 12px 12px 12px;
+      padding: 14px;
+    }
+    @media (max-width: 960px) {
+      .grid-sign, .grid-verify { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .viewer-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 540px;
+    }
+    .viewer-pane.dragover {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35);
+    }
+    .nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .nav-bar .spacer { flex: 1; }
+    .muted { color: var(--muted); font-size: 0.84rem; }
+
+    .btn {
+      background: var(--surface2);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 13px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn:hover:not(:disabled) { border-color: #64748b; background: #273449; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-accent {
+      background: var(--accent);
+      color: var(--accent-dark);
+      border-color: var(--accent);
+    }
+    .btn-accent:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+    .btn-danger {
+      background: #3f1d24;
+      color: #fca5a5;
+      border-color: #7f1d1d;
+    }
+    .btn-danger:hover:not(:disabled) { background: #5a222d; }
+    .btn-sm { padding: 5px 10px; font-size: 0.78rem; }
+    .btn-block { width: 100%; }
+
+    .banner {
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      line-height: 1.45;
+      margin-bottom: 10px;
+    }
+    .banner-valid { background: #064e3b; color: #a7f3d0; border: 1px solid #10b981; }
+    .banner-danger { background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; }
+    .banner-warn { background: #1e293b; color: #fde68a; border: 1px solid #475569; }
+
+    .drop-empty {
+      flex: 1;
+      border: 2px dashed var(--border);
+      border-radius: 10px;
+      background: #070b14;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 40px 20px;
+      cursor: pointer;
+      gap: 10px;
+    }
+    .drop-empty:hover { border-color: var(--accent); }
+    .stage-wrap {
+      display: none;
+      position: relative;
+      background: #070b14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: auto;
+      padding: 10px;
+      text-align: center;
+    }
+    .page-stage {
+      position: relative;
+      display: inline-block;
+      max-width: 100%;
+      line-height: 0;
+    }
+    #pdf-canvas {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    }
+    #overlay-layer {
+      position: absolute;
+      inset: 0;
+      touch-action: none;
+    }
+    .ann-item {
+      position: absolute;
+      border: 1px dashed #64748b;
+      cursor: move;
+      user-select: none;
+      touch-action: none;
+    }
+    .ann-item.active {
+      border: 2px dashed #34d399;
+      background: rgba(16, 185, 129, 0.08);
+    }
+    .ann-item img { width: 100%; height: 100%; display: block; pointer-events: none; }
+    .ann-text {
+      padding: 3px 6px;
+      line-height: 1.25;
+      font-weight: 600;
+      white-space: pre-wrap;
+      text-align: left;
+    }
+
+    .sidebar { display: flex; flex-direction: column; gap: 12px; }
+    .section-hdr { font-size: 0.95rem; font-weight: 700; margin: 0 0 8px; }
+    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
+    .field label { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      background: var(--surface2);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-size: 0.86rem;
+    }
+    input.mono { font-family: Consolas, ui-monospace, monospace; color: #a7f3d0; font-weight: 700; }
+    .row { display: flex; gap: 6px; align-items: center; }
+    .row > input { flex: 1; min-width: 0; }
+    .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--fg); cursor: pointer; }
+    .ink-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+    .ink-btn { border: none; color: #fff; padding: 4px 10px; border-radius: 6px; font-size: 0.76rem; font-weight: 700; cursor: pointer; }
+
+    #sig-pad {
+      width: 100%;
+      height: 100px;
+      background: #ffffff;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      cursor: crosshair;
+      touch-action: none;
+      display: block;
+      margin-bottom: 6px;
+    }
+    .status-msg { font-size: 0.83rem; font-weight: 600; min-height: 1.2em; word-break: break-word; }
+
+    .stage-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .stage-card.fail { border-left-color: var(--danger); }
+    .stage-title { font-weight: 700; font-size: 0.94rem; margin-bottom: 8px; }
+    .stage-grid {
+      display: grid;
+      grid-template-columns: 155px minmax(0, 1fr);
+      gap: 4px 10px;
+      font-size: 0.83rem;
+      align-items: baseline;
+    }
+    .stage-grid > span:nth-child(odd) { color: var(--muted); }
+    .fp-code { color: #a7f3d0; font-family: Consolas, ui-monospace, monospace; word-break: break-all; }
+    .stage-notes { margin: 8px 0 0 18px; padding: 0; color: #fde68a; font-size: 0.8rem; }
+
+    /* Modals */
+    .modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 9, 17, 0.8);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 999;
+    }
+    .modal.open { display: flex; }
+    .modal-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      width: min(500px, 100%);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    }
+    .modal-box h3 { margin: 0 0 8px; font-size: 1.1rem; }
+    .modal-box p { margin: 0 0 12px; color: var(--muted); font-size: 0.88rem; line-height: 1.5; }
+
+    footer {
+      text-align: center;
+      padding: 10px 16px 18px;
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand-left">
+      <div class="brand-title" id="brand-name">ClearPDF Web Signer</div>
+      <div class="brand-sub" id="brand-subtitle">Zero-Server Legal PDF Counter-Signer &amp; Verifier · 0 Bytes Uploaded</div>
+    </div>
+    <div class="header-actions">
+      <div class="lang-pill" role="group" aria-label="Language">
+        <button type="button" id="lang-en">English</button>
+        <button type="button" id="lang-es">Español</button>
+      </div>
+      <span class="csp-badge" id="csp-badge">● 0-Upload CSP Enforced</span>
+      <a href="../clean-pdf.html" class="back-link" id="back-link">← Back to Clean PDF</a>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" id="tab-btn-sign">Sign &amp; Legal Seal</button>
+    <button type="button" class="tab-btn" id="tab-btn-verify">Verify &amp; Signer Key</button>
+  </nav>
+
+  <main>
+    <!-- SIGN & COUNTER-SIGN PANEL -->
+    <section id="panel-sign" class="grid-sign">
+      <div class="card viewer-pane" id="viewer-pane">
+        <div class="nav-bar">
+          <button type="button" class="btn btn-accent" id="btn-open-pdf">Open PDF Document</button>
+          <input type="file" id="pdf-file-input" accept="application/pdf,.pdf" hidden />
+          <button type="button" class="btn btn-sm" id="btn-prev" disabled>◀ Prev</button>
+          <span id="page-lbl" style="font-weight:700;font-size:0.86rem;">—</span>
+          <button type="button" class="btn btn-sm" id="btn-next" disabled>Next ▶</button>
+          <span class="spacer"></span>
+          <span class="muted" id="canvas-hint">Drag placed signatures/text on the page</span>
+        </div>
+
+        <div id="incoming-banner" style="display:none;"></div>
+
+        <div class="drop-empty" id="drop-empty">
+          <div style="font-size:2rem;">📄🔒</div>
+          <div id="drop-hint" style="max-width:420px;color:var(--muted);">
+            Drop a PDF here or tap Open PDF (supports password-protected contracts)
+          </div>
+        </div>
+
+        <div class="stage-wrap" id="stage-wrap">
+          <div class="page-stage">
+            <canvas id="pdf-canvas"></canvas>
+            <div id="overlay-layer"></div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="sidebar">
+        <!-- 1. Signature & Text -->
+        <div class="card">
+          <h2 class="section-hdr" id="draw-heading">1. Signature &amp; Text</h2>
+          <div class="ink-row">
+            <span class="muted" id="ink-label">Ink:</span>
+            <button type="button" class="ink-btn" id="ink-black" style="background:#0f172a;">Black</button>
+            <button type="button" class="ink-btn" id="ink-navy" style="background:#1d4ed8;">Navy</button>
+            <button type="button" class="ink-btn" id="ink-green" style="background:#065f46;">Green</button>
+          </div>
+          <canvas id="sig-pad"></canvas>
+          <div class="row" style="margin-bottom:10px;">
+            <button type="button" class="btn btn-accent btn-sm" id="btn-place-drawn" style="flex:1;">Place Drawn Sig</button>
+            <button type="button" class="btn btn-sm" id="btn-clear-pad">Clear Pad</button>
+          </div>
+
+          <div class="row" style="margin-bottom:8px;">
+            <input type="text" id="typed-input" placeholder="Or type your name to sign..." />
+            <button type="button" class="btn btn-sm" id="btn-place-typed">Place</button>
+          </div>
+
+          <div class="row" style="margin-bottom:6px;">
+            <input type="text" id="text-input" placeholder="Add date or text note..." />
+          </div>
+          <div class="row" style="margin-bottom:10px;">
+            <button type="button" class="btn btn-sm" id="btn-place-text" style="flex:1;">Place Text</button>
+            <button type="button" class="btn btn-sm" id="btn-place-today" style="flex:1;">Today's Date</button>
+          </div>
+
+          <div class="field">
+            <label for="size-slider" id="size-label">Selected Item Size</label>
+            <input type="range" id="size-slider" min="10" max="65" value="32" />
+          </div>
+          <button type="button" class="btn btn-danger btn-sm btn-block" id="btn-delete-item">Delete Selected Item</button>
+        </div>
+
+        <!-- 2. Legal Verification & Password -->
+        <div class="card">
+          <h2 class="section-hdr" id="legal-heading">2. Legal Verification &amp; Password</h2>
+
+          <div class="field">
+            <label for="role-select" id="role-label">Signing Role</label>
+            <select id="role-select"></select>
+          </div>
+
+          <div class="field">
+            <label for="signer-name" id="name-label">Full Legal Name *</label>
+            <input type="text" id="signer-name" placeholder="e.g. Jane Doe" />
+          </div>
+
+          <div class="field">
+            <label for="id-type-select" id="id-type-label">Government Photo ID *</label>
+            <select id="id-type-select"></select>
+          </div>
+
+          <div class="field">
+            <label for="id-ref" id="id-ref-label">Optional ID Reference (e.g. Last 4)</label>
+            <input type="text" id="id-ref" placeholder="Optional (e.g. ••••4821)" />
+          </div>
+
+          <div class="field">
+            <button type="button" class="btn btn-sm btn-block" id="btn-attach-id">Attach Photo ID (Camera / Image / PDF)</button>
+            <input type="file" id="id-file-input" accept="image/*,application/pdf,.pdf" hidden />
+            <div id="id-status-lbl" style="font-size:0.78rem;color:#fde68a;margin-top:4px;">No Photo ID attached yet (Required)</div>
+          </div>
+
+          <div style="margin-bottom:10px;">
+            <label class="chk">
+              <input type="checkbox" id="watermark-check" checked />
+              <span id="watermark-label">Watermark ID 'FOR VERIFICATION ONLY'</span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="rec-pw" id="rec-pw-label">Return / Open Password (Required to Open) *</label>
+            <div class="row">
+              <input type="password" id="rec-pw" class="mono" />
+              <button type="button" class="btn btn-sm" id="btn-issue-pw">Issue PW</button>
+              <button type="button" class="btn btn-sm" id="btn-copy-pw">Copy</button>
+            </div>
+          </div>
+
+          <div class="row" style="justify-content:space-between;margin-bottom:9px;">
+            <label class="chk">
+              <input type="checkbox" id="show-pw-check" />
+              <span id="show-pw-label">Show PW</span>
+            </label>
+            <label class="chk">
+              <input type="checkbox" id="allow-print-check" checked />
+              <span id="allow-print-label">Allow Print</span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="owner-pw" id="owner-pw-label">Owner / Lock Password (optional — auto-issued if blank)</label>
+            <input type="password" id="owner-pw" class="mono" />
+          </div>
+
+          <button type="button" class="btn btn-accent btn-block" id="btn-seal" style="padding:11px 14px;font-size:0.92rem;">
+            🔒 Seal, Protect &amp; Download Return PDF
+          </button>
+          <div class="status-msg" id="sign-status" style="margin-top:8px;"></div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- VERIFY & SIGNER KEY PANEL -->
+    <section id="panel-verify" class="grid-verify" style="display:none;">
+      <div class="card">
+        <div class="nav-bar">
+          <div>
+            <h2 class="section-hdr" id="verify-heading" style="margin-bottom:2px;">Verify Signed Legal PDF</h2>
+            <div class="muted" id="verify-desc">Open any ClearPDF-signed PDF to verify signatures, attached Photo IDs &amp; tamper status.</div>
+          </div>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-accent" id="btn-verify-open">Open PDF to Verify</button>
+          <input type="file" id="verify-file-input" accept="application/pdf,.pdf" hidden />
+        </div>
+        <div id="verify-results" style="margin-top:12px;"></div>
+      </div>
+
+      <aside class="card" style="align-self:start;">
+        <h2 class="section-hdr" id="key-card-heading">Your Browser Signer Identity Key (ECDSA P-256)</h2>
+        <p class="muted" id="key-card-desc" style="margin:0 0 10px;line-height:1.5;">
+          Stored locally in this browser only (never sent to any server).
+        </p>
+        <input type="text" id="my-fp-input" class="mono" readonly style="margin-bottom:10px;" />
+        <div class="row">
+          <button type="button" class="btn btn-accent btn-sm" id="btn-copy-my-fp" style="flex:1;">Copy My Fingerprint</button>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-rotate-key">Generate New Key</button>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <footer id="footer-note">
+    100% client-side · Zero server uploads · Compatible with ClearPDF Desktop &amp; Android · Self-hostable on any HTTPS website (MIT)
+  </footer>
+
+  <!-- Password Prompt Modal -->
+  <div class="modal" id="pw-modal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <h3 id="pw-modal-title">🔒 Password-Protected PDF</h3>
+      <p id="pw-modal-desc"></p>
+      <div class="field">
+        <input type="password" id="pw-modal-input" class="mono" />
+      </div>
+      <div style="margin-bottom:8px;">
+        <label class="chk">
+          <input type="checkbox" id="pw-modal-show" />
+          <span id="pw-modal-show-lbl">Show PW</span>
+        </label>
+      </div>
+      <div id="pw-modal-error" style="color:#fca5a5;font-size:0.84rem;min-height:1.2em;margin-bottom:10px;"></div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" id="pw-modal-cancel">Cancel</button>
+        <button type="button" class="btn btn-accent" id="pw-modal-unlock">Unlock PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Handoff Summary Modal -->
+  <div class="modal" id="handoff-modal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <h3 id="handoff-title" style="color:#6ee7b7;"></h3>
+      <p id="handoff-desc"></p>
+      <div class="field">
+        <label id="handoff-pw-label"></label>
+        <div class="row">
+          <input type="text" id="handoff-pw-val" class="mono" readonly />
+          <button type="button" class="btn btn-sm" id="handoff-copy-pw">Copy</button>
+        </div>
+      </div>
+      <div class="field">
+        <label id="handoff-fp-label"></label>
+        <div class="row">
+          <input type="text" id="handoff-fp-val" class="mono" readonly />
+          <button type="button" class="btn btn-sm" id="handoff-copy-fp">Copy</button>
+        </div>
+      </div>
+      <div class="field">
+        <label id="handoff-hash-label"></label>
+        <div class="row">
+          <input type="text" id="handoff-hash-val" class="mono" readonly />
+          <button type="button" class="btn btn-sm" id="handoff-copy-hash">Copy</button>
+        </div>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-top:14px;">
+        <button type="button" class="btn" id="handoff-redownload">Download PDF Again</button>
+        <button type="button" class="btn btn-accent" id="handoff-done">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./config.js"></script>
+  <script type="module" src="./app.bundle.js"></script>
+</body>
+</html>
