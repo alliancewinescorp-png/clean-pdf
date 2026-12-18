@@ -34,6 +34,54 @@
       display: flex;
       flex-direction: column;
     }
+    .site-menubar {
+      background: #070b14;
+      border-bottom: 1px solid var(--border);
+      padding: 8px 18px;
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .site-menubar.visible { display: flex; }
+    .site-brand-pill {
+      color: var(--fg);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.9rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+    }
+    .site-brand-pill:hover { border-color: var(--accent); color: #6ee7b7; }
+    .site-nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+    .site-nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      transition: color 0.15s, background 0.15s;
+    }
+    .site-nav-links a:hover { color: var(--fg); background: var(--surface2); }
+    .site-nav-links a.highlight {
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
     header {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
@@ -359,6 +407,11 @@
   </style>
 </head>
 <body>
+  <nav class="site-menubar" id="site-menubar" aria-label="Site navigation">
+    <a href="../index.html" class="site-brand-pill" id="site-brand-pill">No Anchors</a>
+    <ul class="site-nav-links" id="site-nav-links"></ul>
+  </nav>
+
   <header>
     <div class="brand-left">
       <div class="brand-title" id="brand-name">ClearPDF Web Signer</div>
