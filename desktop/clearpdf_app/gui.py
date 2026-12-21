@@ -251,6 +251,7 @@ class ClearPdfDesktopApp:
         self._header_frame: tk.Frame | None = None
         self.notebook: ttk.Notebook | None = None
         self._build_all(selected_tab=0)
+        self.root.after(60, self._show_startup_notice)
 
     def _build_all(self, selected_tab: int = 0) -> None:
         self.root.title(tr("app_title", version=__version__))
@@ -293,6 +294,109 @@ class ClearPdfDesktopApp:
                 active_idx = 0
         set_language(lang)
         self._build_all(selected_tab=active_idx)
+
+    def _show_startup_notice(self) -> None:
+        dlg = tk.Toplevel(self.root)
+        dlg.title(tr("notice_dlg_title"))
+        dlg.configure(bg=BG)
+        dlg.transient(self.root)
+        dlg.grab_set()
+        dlg.geometry("720x520")
+        dlg.minsize(580, 440)
+        dlg.protocol("WM_DELETE_WINDOW", self.root.destroy)
+
+        outer = tk.Frame(dlg, bg=BG, padx=22, pady=18)
+        outer.pack(fill="both", expand=True)
+
+        top_row = tk.Frame(outer, bg=BG)
+        top_row.pack(fill="x", pady=(0, 10))
+        hdr_lbl = tk.Label(
+            top_row,
+            text=tr("notice_heading"),
+            bg=BG,
+            fg="#fbbf24",
+            font=("Segoe UI", 13, "bold"),
+        )
+        hdr_lbl.pack(side="left")
+
+        lang_frame = tk.Frame(top_row, bg=SURFACE2, padx=2, pady=2)
+        lang_frame.pack(side="right")
+
+        priv_card = tk.Frame(outer, bg="#2b2111", highlightbackground="#f59e0b", highlightthickness=2, padx=14, pady=12)
+        priv_card.pack(fill="x", pady=(0, 10))
+        priv_lbl = _make_wrapped_label(
+            priv_card,
+            initial_wrap=640,
+            text=tr("notice_privacy"),
+            bg="#2b2111",
+            fg="#fef3c7",
+            font=("Segoe UI", 10, "bold"),
+        )
+        priv_lbl.pack(fill="x")
+
+        legal_card = tk.Frame(outer, bg="#1f1419", highlightbackground="#ef4444", highlightthickness=2, padx=14, pady=12)
+        legal_card.pack(fill="both", expand=True, pady=(0, 14))
+        legal_lbl = _make_wrapped_label(
+            legal_card,
+            initial_wrap=640,
+            text=tr("notice_legal"),
+            bg="#1f1419",
+            fg="#e2e8f0",
+            font=("Segoe UI", 9),
+        )
+        legal_lbl.pack(fill="both", expand=True)
+
+        btn_row = tk.Frame(outer, bg=BG)
+        btn_row.pack(fill="x")
+        exit_btn = ttk.Button(btn_row, text=tr("notice_exit"), command=self.root.destroy)
+        exit_btn.pack(side="left")
+        accept_btn = ttk.Button(btn_row, text=tr("notice_accept"), style="Accent.TButton", command=dlg.destroy)
+        accept_btn.pack(side="right")
+
+        def _refresh_modal_lang(lang: str) -> None:
+            self._switch_language(lang)
+            dlg.title(tr("notice_dlg_title"))
+            hdr_lbl.config(text=tr("notice_heading"))
+            priv_lbl.config(text=tr("notice_privacy"))
+            legal_lbl.config(text=tr("notice_legal"))
+            exit_btn.config(text=tr("notice_exit"))
+            accept_btn.config(text=tr("notice_accept"))
+            cur = get_language()
+            en_btn.config(bg=ACCENT if cur == "en" else SURFACE2, fg=ACCENT_DARK if cur == "en" else FG)
+            es_btn.config(bg=ACCENT if cur == "es" else SURFACE2, fg=ACCENT_DARK if cur == "es" else FG)
+
+        cur_lang = get_language()
+        en_btn = tk.Button(
+            lang_frame,
+            text="English",
+            bg=ACCENT if cur_lang == "en" else SURFACE2,
+            fg=ACCENT_DARK if cur_lang == "en" else FG,
+            relief="flat",
+            padx=9,
+            pady=2,
+            font=("Segoe UI", 8, "bold"),
+            command=lambda: _refresh_modal_lang("en"),
+        )
+        en_btn.pack(side="left", padx=(0, 2))
+        es_btn = tk.Button(
+            lang_frame,
+            text="Español",
+            bg=ACCENT if cur_lang == "es" else SURFACE2,
+            fg=ACCENT_DARK if cur_lang == "es" else FG,
+            relief="flat",
+            padx=9,
+            pady=2,
+            font=("Segoe UI", 8, "bold"),
+            command=lambda: _refresh_modal_lang("es"),
+        )
+        es_btn.pack(side="left")
+
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - dlg.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - dlg.winfo_height()) // 2)
+        dlg.geometry(f"+{x}+{y}")
+        accept_btn.focus_set()
+        dlg.wait_window()
 
     def _configure_styles(self) -> None:
         style = ttk.Style()
@@ -866,7 +970,7 @@ class SignFillTab(ttk.Frame):
         self.show_pw_var = tk.BooleanVar(value=False)
         self.allow_print_var = tk.BooleanVar(value=True)
 
-        self.sig_img = Image.new("RGBA", (520, 150), (0, 0, 0, 0))
+        self.sig_img = Image.new("RGBA", (1560, 300), (0, 0, 0, 0))
         self.sig_draw = ImageDraw.Draw(self.sig_img)
         self._sig_last: tuple[int, int] | None = None
         self._sig_has_ink = False
@@ -879,6 +983,45 @@ class SignFillTab(ttk.Frame):
         self._build_ui()
 
     def _build_ui(self) -> None:
+        # Full-Width Spacious Signature Pad (3x wider x 2x taller)
+        sig_top = tk.Frame(self, bg=SURFACE, padx=10, pady=8)
+        sig_top.pack(fill="x", padx=8, pady=(8, 0))
+
+        sig_hdr = tk.Frame(sig_top, bg=SURFACE)
+        sig_hdr.pack(fill="x", pady=(0, 4))
+        tk.Label(sig_hdr, text=tr("sign_draw_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(side="left")
+
+        tk.Label(sig_hdr, text=tr("sign_ink"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(14, 4))
+        for label, color in [(tr("ink_black"), "#0f172a"), (tr("ink_navy"), "#1d4ed8"), (tr("ink_green"), "#065f46")]:
+            tk.Button(
+                sig_hdr,
+                text=label,
+                bg=color,
+                fg="#ffffff",
+                relief="flat",
+                padx=8,
+                pady=2,
+                font=("Segoe UI", 8, "bold"),
+                command=lambda c=color: self._set_ink(c),
+            ).pack(side="left", padx=3)
+
+        ttk.Button(sig_hdr, text=tr("sign_clear_pad"), command=self._clear_sig).pack(side="right")
+        ttk.Button(sig_hdr, text=tr("sign_place_drawn"), style="Accent.TButton", command=self._place_drawn_sig).pack(side="right", padx=(0, 6))
+
+        self.sig_canvas = tk.Canvas(
+            sig_top,
+            bg="#ffffff",
+            width=930,
+            height=172,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            cursor="crosshair",
+        )
+        self.sig_canvas.pack(fill="x")
+        self.sig_canvas.bind("<ButtonPress-1>", self._sig_down)
+        self.sig_canvas.bind("<B1-Motion>", self._sig_move)
+        self.sig_canvas.bind("<ButtonRelease-1>", self._sig_up)
+
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=8, pady=8)
 
@@ -932,35 +1075,6 @@ class SignFillTab(ttk.Frame):
 
         right.bind("<Configure>", _sync_scroll)
         self._side_canvas.bind("<Configure>", _sync_width)
-
-        tk.Label(right, text=tr("sign_draw_heading"), bg=SURFACE, fg=FG, font=("Segoe UI", 10, "bold")).pack(anchor="w")
-
-        ink_row = tk.Frame(right, bg=SURFACE)
-        ink_row.pack(fill="x", pady=(4, 4))
-        tk.Label(ink_row, text=tr("sign_ink"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-        for label, color in [(tr("ink_black"), "#0f172a"), (tr("ink_navy"), "#1d4ed8"), (tr("ink_green"), "#065f46")]:
-            tk.Button(
-                ink_row,
-                text=label,
-                bg=color,
-                fg="#ffffff",
-                relief="flat",
-                padx=8,
-                pady=2,
-                font=("Segoe UI", 8, "bold"),
-                command=lambda c=color: self._set_ink(c),
-            ).pack(side="left", padx=4)
-
-        self.sig_canvas = tk.Canvas(right, bg="#ffffff", width=310, height=86, highlightthickness=1, highlightbackground=BORDER, cursor="crosshair")
-        self.sig_canvas.pack(fill="x", pady=4)
-        self.sig_canvas.bind("<ButtonPress-1>", self._sig_down)
-        self.sig_canvas.bind("<B1-Motion>", self._sig_move)
-        self.sig_canvas.bind("<ButtonRelease-1>", self._sig_up)
-
-        sig_btns = tk.Frame(right, bg=SURFACE)
-        sig_btns.pack(fill="x", pady=(2, 8))
-        ttk.Button(sig_btns, text=tr("sign_place_drawn"), style="Accent.TButton", command=self._place_drawn_sig).pack(side="left", padx=(0, 6))
-        ttk.Button(sig_btns, text=tr("sign_clear_pad"), command=self._clear_sig).pack(side="left")
 
         tk.Label(right, text=tr("sign_or_type"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         typed_row = tk.Frame(right, bg=SURFACE)
@@ -1159,9 +1273,9 @@ class SignFillTab(ttk.Frame):
 
         cw = max(1, self.sig_canvas.winfo_width())
         ch = max(1, self.sig_canvas.winfo_height())
-        sx = 520 / cw
-        sy = 150 / ch
-        self.sig_draw.line([x0 * sx, y0 * sy, x1 * sx, y1 * sy], fill=self.ink_color, width=6)
+        sx = 1560 / cw
+        sy = 300 / ch
+        self.sig_draw.line([x0 * sx, y0 * sy, x1 * sx, y1 * sy], fill=self.ink_color, width=7)
         self._sig_last = (x1, y1)
 
     def _sig_up(self, _event: tk.Event) -> None:
@@ -1169,7 +1283,7 @@ class SignFillTab(ttk.Frame):
 
     def _clear_sig(self) -> None:
         self.sig_canvas.delete("all")
-        self.sig_img = Image.new("RGBA", (520, 150), (0, 0, 0, 0))
+        self.sig_img = Image.new("RGBA", (1560, 300), (0, 0, 0, 0))
         self.sig_draw = ImageDraw.Draw(self.sig_img)
         self._sig_has_ink = False
 
@@ -1243,18 +1357,35 @@ class SignFillTab(ttk.Frame):
         if not self._sig_has_ink:
             messagebox.showwarning(tr("sign_empty_pad_title"), tr("sign_empty_pad_msg"))
             return
+        bbox = self.sig_img.getbbox()
+        if bbox is not None:
+            pad = 18
+            x0 = max(0, bbox[0] - pad)
+            y0 = max(0, bbox[1] - pad)
+            x1 = min(self.sig_img.width, bbox[2] + pad)
+            y1 = min(self.sig_img.height, bbox[3] + pad)
+            cropped = self.sig_img.crop((x0, y0, x1, y1))
+        else:
+            cropped = self.sig_img.copy()
+
+        pw, ph = self._img_size
+        page_aspect = (pw / max(1, ph)) if pw > 1 and ph > 1 else 0.77
+        sig_aspect = cropped.height / max(1, cropped.width)
+        width_norm = 0.34
+        height_norm = max(0.045, min(0.24, width_norm * page_aspect * sig_aspect))
+
         ann = PageAnnotation(
             page_number=self.page_num,
             kind="signature",
-            x=0.30,
+            x=0.28,
             y=0.72,
-            width=0.32,
-            height=0.09,
-            image=self.sig_img.copy(),
+            width=width_norm,
+            height=height_norm,
+            image=cropped,
         )
         self.annotations.append(ann)
         self.active_idx = len(self.annotations) - 1
-        self.size_scale.set(32)
+        self.size_scale.set(34)
         self._render_current()
 
     def _place_typed_sig(self) -> None:
@@ -1383,8 +1514,9 @@ class SignFillTab(ttk.Frame):
         val = int(float(val_str))
         a = self.annotations[self.active_idx]
         if a.kind == "signature":
+            ratio = a.height / max(0.01, a.width)
             a.width = val / 100.0
-            a.height = a.width * 0.29
+            a.height = max(0.03, min(0.35, a.width * ratio))
         else:
             a.font_size = max(8, min(42, val))
         self._render_current()

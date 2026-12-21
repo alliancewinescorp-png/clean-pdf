@@ -318,6 +318,7 @@ private fun ClearPdfAndroidApp() {
     val ctx = LocalContext.current
     var activeTab by remember { mutableStateOf(ToolTab.ORGANIZE) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+    var acceptedNotice by remember { mutableStateOf(false) }
     var language by remember { mutableStateOf(LanguagePrefs.load(ctx)) }
     val strings = LanguagePrefs.stringsFor(language)
 
@@ -418,6 +419,65 @@ private fun ClearPdfAndroidApp() {
                 text = { Text(s.privacyBody(hasInternet)) },
                 confirmButton = {
                     TextButton(onClick = { showPrivacyDialog = false }) { Text(s.close) }
+                }
+            )
+        }
+
+        if (!acceptedNotice) {
+            AlertDialog(
+                onDismissRequest = { },
+                title = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            s.noticeTitle,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFBBF24),
+                            modifier = Modifier.weight(1f),
+                        )
+                        AssistChip(
+                            onClick = {
+                                val next = if (language == AppLanguage.EN) AppLanguage.ES else AppLanguage.EN
+                                language = next
+                                LanguagePrefs.save(ctx, next)
+                            },
+                            label = { Text(if (language == AppLanguage.EN) "EN/ES" else "ES/EN", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        )
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF2B2111), RoundedCornerShape(8.dp))
+                                .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                        ) {
+                            Text(s.noticePrivacy, color = Color(0xFFFEF3C7), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF1F1419), RoundedCornerShape(8.dp))
+                                .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                        ) {
+                            Text(s.noticeLegal, color = Color(0xFFE2E8F0), fontSize = 12.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { acceptedNotice = true }) {
+                        Text(s.noticeAccept, fontWeight = FontWeight.Bold)
+                    }
                 }
             )
         }
@@ -806,25 +866,50 @@ private fun SignScreen() {
 
     fun renderSignatureBitmap(): Bitmap? {
         if (strokes.isEmpty() || padSize.width <= 1 || padSize.height <= 1) return null
-        val bmp = Bitmap.createBitmap(640, 220, Bitmap.Config.ARGB_8888)
+        val bmpW = 1280
+        val bmpH = 440
+        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(bmp)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.parseColor("#0F172A")
-            strokeWidth = 8f
+            strokeWidth = 10f
             style = android.graphics.Paint.Style.STROKE
             strokeCap = android.graphics.Paint.Cap.ROUND
             strokeJoin = android.graphics.Paint.Join.ROUND
         }
-        val sx = 640f / padSize.width
-        val sy = 220f / padSize.height
+        val sx = bmpW.toFloat() / padSize.width
+        val sy = bmpH.toFloat() / padSize.height
+        var minX = bmpW.toFloat()
+        var minY = bmpH.toFloat()
+        var maxX = 0f
+        var maxY = 0f
         for (stroke in strokes) {
             if (stroke.size < 2) continue
             val p = android.graphics.Path()
-            p.moveTo(stroke.first().x * sx, stroke.first().y * sy)
-            for (pt in stroke.drop(1)) p.lineTo(pt.x * sx, pt.y * sy)
+            val x0 = stroke.first().x * sx
+            val y0 = stroke.first().y * sy
+            p.moveTo(x0, y0)
+            if (x0 < minX) minX = x0
+            if (x0 > maxX) maxX = x0
+            if (y0 < minY) minY = y0
+            if (y0 > maxY) maxY = y0
+            for (pt in stroke.drop(1)) {
+                val px = pt.x * sx
+                val py = pt.y * sy
+                p.lineTo(px, py)
+                if (px < minX) minX = px
+                if (px > maxX) maxX = px
+                if (py < minY) minY = py
+                if (py > maxY) maxY = py
+            }
             c.drawPath(p, paint)
         }
-        return bmp
+        val pad = 20
+        val cx = (minX.toInt() - pad).coerceIn(0, bmpW - 1)
+        val cy = (minY.toInt() - pad).coerceIn(0, bmpH - 1)
+        val cw = ((maxX.toInt() + pad).coerceIn(cx + 1, bmpW) - cx).coerceAtLeast(1)
+        val ch = ((maxY.toInt() + pad).coerceIn(cy + 1, bmpH) - cy).coerceAtLeast(1)
+        return Bitmap.createBitmap(bmp, cx, cy, cw, ch)
     }
 
     val saveSigned = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { outUri ->
@@ -1010,7 +1095,7 @@ private fun SignScreen() {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp)
+                .height(280.dp)
                 .background(Color.White, RoundedCornerShape(10.dp))
                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
                 .onSizeChanged { padSize = it }

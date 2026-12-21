@@ -36,6 +36,28 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "none_word": "None",
 
+        # Startup Privacy Warning & Legal Notice Gate
+        "notice_dlg_title": "Privacy Warning & Legal Notice",
+        "notice_heading": "⚠️ PRIVACY WARNING & LEGAL NOTICE",
+        "notice_privacy": (
+            "1) PRIVACY WARNING: This site/utility/app DOES NOT maintain ANY records of IP's, "
+            "documents signed, cookies, or any other tracking utility/cookies/pixels."
+        ),
+        "notice_legal": (
+            "2) LEGAL NOTICE: The use of ClearPDF, and/or Warehouse_Master, and/or ClearBudget, "
+            "and/or SERA Backup apps, and/or web-based noanchors.org utility is the user's "
+            "responsibility, and used at user's own risk and responsibility. Once any-and-all "
+            "noanchors.org utilities are used it is recommended that all materials utilized in "
+            "using any-and-all noanchors.org apps/web-based free utilities be stored in your own "
+            "device. Website noanchors.org and/or its owner do not save any user's data, track, "
+            "or maintain any records of usage. Website noanchors.org, AND/OR its owner, AND/OR "
+            "any of its apps/utilities refuse any and all fiscal, and/or judicial, and/or civil "
+            "responsibility and/or liability that may arise from the use of any-and-all of "
+            "noanchors.org free utilities and/or apps."
+        ),
+        "notice_accept": "I Understand & Accept — Enter ClearPDF →",
+        "notice_exit": "Exit",
+
         # Tabs
         "tab_organize": "  Organize & Merge  ",
         "tab_redact": "  True Redact  ",
@@ -337,6 +359,30 @@ _STRINGS: dict[str, dict[str, str]] = {
             "todas las funciones seguirán funcionando al 100%."
         ),
         "none_word": "Ninguno",
+
+        # Startup Privacy Warning & Legal Notice Gate
+        "notice_dlg_title": "Aviso de Privacidad y Aviso Legal",
+        "notice_heading": "⚠️ AVISO DE PRIVACIDAD Y AVISO LEGAL",
+        "notice_privacy": (
+            "1) AVISO DE PRIVACIDAD: Este sitio/utilidad/app NO mantiene NINGÚN registro de "
+            "direcciones IP, documentos firmados, cookies ni ninguna otra utilidad de "
+            "rastreo/cookies/píxeles."
+        ),
+        "notice_legal": (
+            "2) AVISO LEGAL: El uso de las aplicaciones ClearPDF, y/o Warehouse_Master, y/o "
+            "ClearBudget, y/o SERA Backup, y/o de cualquier utilidad web de noanchors.org es "
+            "responsabilidad exclusiva del usuario, y se utiliza bajo el propio riesgo y "
+            "responsabilidad del usuario. Una vez utilizadas todas y cada una de las utilidades "
+            "de noanchors.org, se recomienda que todos los materiales empleados al usar cualquiera "
+            "de las apps o utilidades web gratuitas de noanchors.org se guarden en su propio "
+            "dispositivo. El sitio web noanchors.org y/o su propietario no guardan ningún dato "
+            "del usuario, ni rastrean ni mantienen ningún registro de uso. El sitio web "
+            "noanchors.org, Y/O su propietario, Y/O cualquiera de sus apps/utilidades rechazan "
+            "toda responsabilidad y/o obligación fiscal, y/o judicial, y/o civil que pudiera "
+            "derivarse del uso de cualquiera de las utilidades y/o apps gratuitas de noanchors.org."
+        ),
+        "notice_accept": "Entendido y Acepto — Entrar a ClearPDF →",
+        "notice_exit": "Salir",
 
         # Tabs
         "tab_organize": "  Organizar y Unir  ",
