@@ -39,7 +39,7 @@ from .engine import (
     render_typed_signature,
     strip_metadata_only,
 )
-from .i18n import get_language, set_language, tr
+from .i18n import get_language, get_tab_guide, set_language, tr
 from .security import (
     LegalSignConfig,
     LegalSignResult,
@@ -241,15 +241,28 @@ def _show_legal_handoff_dialog(parent: tk.Widget, res: LegalSignResult) -> None:
 
 
 class ClearPdfDesktopApp:
+    _TAB_KEYS = ("sign", "organize", "redact", "compress", "scan", "verify")
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.geometry("1180x780")
-        self.root.minsize(920, 640)
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        main_w = min(1160, max(920, sw - 430))
+        main_h = min(780, max(640, sh - 90))
+        self.root.geometry(f"{main_w}x{main_h}+18+24")
+        self.root.minsize(900, 640)
         self.root.configure(bg=BG)
 
         self._configure_styles()
         self._header_frame: tk.Frame | None = None
         self.notebook: ttk.Notebook | None = None
+        self._guide_win: tk.Toplevel | None = None
+        self._guide_content: tk.Frame | None = None
+        self._guide_canvas: tk.Canvas | None = None
+        self._guide_hdr_lbl: tk.Label | None = None
+        self._guide_sub_lbl: tk.Label | None = None
+        self._guide_en_btn: tk.Button | None = None
+        self._guide_es_btn: tk.Button | None = None
         self._build_all(selected_tab=0)
         self.root.after(60, self._show_startup_notice)
 
@@ -282,6 +295,226 @@ class ClearPdfDesktopApp:
 
         if 0 <= selected_tab < 6:
             self.notebook.select(selected_tab)
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+    def _current_tab_key(self) -> str:
+        if self.notebook is None:
+            return "sign"
+        try:
+            idx = self.notebook.index(self.notebook.select())
+            if 0 <= idx < len(self._TAB_KEYS):
+                return self._TAB_KEYS[idx]
+        except Exception:
+            pass
+        return "sign"
+
+    def _on_tab_changed(self, _event: tk.Event | None = None) -> None:
+        if self._guide_win is not None and self._guide_win.winfo_exists():
+            self._render_guide_content()
+
+    def _open_guide_window(self) -> None:
+        if self._guide_win is not None and self._guide_win.winfo_exists():
+            self._render_guide_content()
+            self._guide_win.deiconify()
+            self._guide_win.lift()
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title(tr("guide_win_title"))
+        win.configure(bg=BG)
+        self.root.update_idletasks()
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        rx = self.root.winfo_x()
+        ry = self.root.winfo_y()
+        rw = self.root.winfo_width()
+        rh = self.root.winfo_height()
+
+        gw = min(410, max(320, sw - (rx + rw) - 24))
+        gx = min(sw - gw - 10, rx + rw + 10)
+        gy = max(12, ry)
+        gh = min(rh, sh - 80)
+        win.geometry(f"{gw}x{gh}+{gx}+{gy}")
+        win.minsize(310, 420)
+        self._guide_win = win
+
+        def _on_close() -> None:
+            if self._guide_win is not None and self._guide_win.winfo_exists():
+                self._guide_win.destroy()
+            self._guide_win = None
+            self._guide_content = None
+            self._guide_canvas = None
+
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+        hdr = tk.Frame(win, bg=SURFACE, padx=14, pady=10)
+        hdr.pack(fill="x")
+        top_row = tk.Frame(hdr, bg=SURFACE)
+        top_row.pack(fill="x")
+        self._guide_hdr_lbl = tk.Label(
+            top_row,
+            text=tr("guide_win_title"),
+            bg=SURFACE,
+            fg="#6ee7b7",
+            font=("Segoe UI", 11, "bold"),
+        )
+        self._guide_hdr_lbl.pack(side="left")
+
+        lang_box = tk.Frame(top_row, bg=SURFACE2, padx=2, pady=2)
+        lang_box.pack(side="right")
+        cur_lang = get_language()
+        self._guide_en_btn = tk.Button(
+            lang_box,
+            text="EN",
+            bg=ACCENT if cur_lang == "en" else SURFACE,
+            fg=ACCENT_DARK if cur_lang == "en" else FG,
+            relief="flat",
+            padx=7,
+            pady=1,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+            command=lambda: self._switch_language("en"),
+        )
+        self._guide_en_btn.pack(side="left", padx=(0, 2))
+        self._guide_es_btn = tk.Button(
+            lang_box,
+            text="ES",
+            bg=ACCENT if cur_lang == "es" else SURFACE,
+            fg=ACCENT_DARK if cur_lang == "es" else FG,
+            relief="flat",
+            padx=7,
+            pady=1,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+            command=lambda: self._switch_language("es"),
+        )
+        self._guide_es_btn.pack(side="left")
+
+        self._guide_sub_lbl = tk.Label(
+            hdr,
+            text=tr("guide_subtitle"),
+            bg=SURFACE,
+            fg=MUTED,
+            font=("Segoe UI", 8),
+        )
+        self._guide_sub_lbl.pack(anchor="w", pady=(3, 0))
+
+        body_wrap = tk.Frame(win, bg=BG)
+        body_wrap.pack(fill="both", expand=True)
+
+        g_canvas = tk.Canvas(body_wrap, bg=BG, highlightthickness=0, borderwidth=0)
+        g_vsb = ttk.Scrollbar(body_wrap, orient="vertical", command=g_canvas.yview)
+        g_canvas.configure(yscrollcommand=g_vsb.set)
+        g_vsb.pack(side="right", fill="y")
+        g_canvas.pack(side="left", fill="both", expand=True)
+        self._guide_canvas = g_canvas
+
+        content = tk.Frame(g_canvas, bg=BG, padx=14, pady=12)
+        win_id = g_canvas.create_window((0, 0), window=content, anchor="nw")
+        self._guide_content = content
+
+        def _sync_g_scroll(_e: tk.Event) -> None:
+            g_canvas.configure(scrollregion=g_canvas.bbox("all"))
+
+        def _sync_g_width(e: tk.Event) -> None:
+            g_canvas.itemconfigure(win_id, width=e.width)
+
+        def _on_g_wheel(e: tk.Event) -> None:
+            delta = -1 if e.delta > 0 else 1
+            g_canvas.yview_scroll(delta * 3, "units")
+
+        content.bind("<Configure>", _sync_g_scroll)
+        g_canvas.bind("<Configure>", _sync_g_width)
+        g_canvas.bind("<MouseWheel>", _on_g_wheel)
+        content.bind("<MouseWheel>", _on_g_wheel)
+
+        self._render_guide_content()
+
+    def _render_guide_content(self) -> None:
+        if self._guide_win is None or not self._guide_win.winfo_exists() or self._guide_content is None:
+            return
+        self._guide_win.title(tr("guide_win_title"))
+        if self._guide_hdr_lbl is not None:
+            self._guide_hdr_lbl.config(text=tr("guide_win_title"))
+        if self._guide_sub_lbl is not None:
+            self._guide_sub_lbl.config(text=tr("guide_subtitle"))
+        cur = get_language()
+        if self._guide_en_btn is not None:
+            self._guide_en_btn.config(bg=ACCENT if cur == "en" else SURFACE, fg=ACCENT_DARK if cur == "en" else FG)
+        if self._guide_es_btn is not None:
+            self._guide_es_btn.config(bg=ACCENT if cur == "es" else SURFACE, fg=ACCENT_DARK if cur == "es" else FG)
+
+        for child in self._guide_content.winfo_children():
+            child.destroy()
+
+        guide = get_tab_guide(self._current_tab_key())
+        title = str(guide["title"])
+        purpose = str(guide["purpose"])
+        steps = list(guide["steps"])  # type: ignore[arg-type]
+        tip = str(guide["tip"])
+
+        tk.Label(
+            self._guide_content,
+            text=title,
+            bg=BG,
+            fg=FG,
+            font=("Segoe UI", 12, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 6))
+
+        purpose_box = tk.Frame(self._guide_content, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
+        purpose_box.pack(fill="x", pady=(0, 10))
+        _make_wrapped_label(
+            purpose_box,
+            initial_wrap=330,
+            text=purpose,
+            bg=SURFACE,
+            fg="#cbd5e1",
+            font=("Segoe UI", 9),
+        ).pack(fill="x")
+
+        for idx, step_text in enumerate(steps, start=1):
+            row = tk.Frame(self._guide_content, bg=SURFACE2, highlightbackground=BORDER, highlightthickness=1, padx=10, pady=8)
+            row.pack(fill="x", pady=(0, 7))
+            badge = tk.Label(
+                row,
+                text=str(idx),
+                bg=ACCENT,
+                fg=ACCENT_DARK,
+                font=("Segoe UI", 9, "bold"),
+                width=2,
+            )
+            badge.pack(side="left", anchor="n", padx=(0, 9), pady=(1, 0))
+            _make_wrapped_label(
+                row,
+                initial_wrap=290,
+                text=str(step_text),
+                bg=SURFACE2,
+                fg=FG,
+                font=("Segoe UI", 9),
+            ).pack(side="left", fill="x", expand=True)
+
+        tip_box = tk.Frame(self._guide_content, bg="#2b2111", highlightbackground="#f59e0b", highlightthickness=1, padx=10, pady=9)
+        tip_box.pack(fill="x", pady=(4, 6))
+        tk.Label(
+            tip_box,
+            text=tr("guide_tip_hdr"),
+            bg="#2b2111",
+            fg="#fbbf24",
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 3))
+        _make_wrapped_label(
+            tip_box,
+            initial_wrap=320,
+            text=tip,
+            bg="#2b2111",
+            fg="#fef3c7",
+            font=("Segoe UI", 9),
+        ).pack(fill="x")
+
+        if self._guide_canvas is not None:
+            self._guide_canvas.yview_moveto(0.0)
 
     def _switch_language(self, lang: str) -> None:
         if get_language() == lang:
@@ -294,6 +527,7 @@ class ClearPdfDesktopApp:
                 active_idx = 0
         set_language(lang)
         self._build_all(selected_tab=active_idx)
+        self._render_guide_content()
 
     def _show_startup_notice(self) -> None:
         dlg = tk.Toplevel(self.root)
@@ -397,6 +631,8 @@ class ClearPdfDesktopApp:
         dlg.geometry(f"+{x}+{y}")
         accept_btn.focus_set()
         dlg.wait_window()
+        if self.root.winfo_exists():
+            self.root.after(80, self._open_guide_window)
 
     def _configure_styles(self) -> None:
         style = ttk.Style()
@@ -510,6 +746,21 @@ class ClearPdfDesktopApp:
                 cursor="hand2",
                 command=lambda c=code: self._switch_language(c),
             ).pack(side="left", padx=2)
+
+        tk.Button(
+            right,
+            text=tr("btn_guide"),
+            bg=SURFACE2,
+            fg="#6ee7b7",
+            activebackground="#273449",
+            activeforeground="#a7f3d0",
+            relief="flat",
+            padx=11,
+            pady=5,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+            command=self._open_guide_window,
+        ).pack(side="left", padx=(0, 8))
 
         tk.Button(
             right,

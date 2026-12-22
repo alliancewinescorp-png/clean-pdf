@@ -29,6 +29,29 @@ data class AppStrings(
     val noticeLegal: String,
     val noticeAccept: String,
 
+    // Step-by-step Tab Guides (top-bottom phone panel)
+    val guideShow: String,
+    val guideHide: String,
+    val guideTipLabel: String,
+    val guideSignTitle: String,
+    val guideSignSteps: List<String>,
+    val guideSignTip: String,
+    val guideOrgTitle: String,
+    val guideOrgSteps: List<String>,
+    val guideOrgTip: String,
+    val guideRedTitle: String,
+    val guideRedSteps: List<String>,
+    val guideRedTip: String,
+    val guideCleanTitle: String,
+    val guideCleanSteps: List<String>,
+    val guideCleanTip: String,
+    val guideScanTitle: String,
+    val guideScanSteps: List<String>,
+    val guideScanTip: String,
+    val guideVerifyTitle: String,
+    val guideVerifySteps: List<String>,
+    val guideVerifyTip: String,
+
     // Common
     val viewPdf: String,
     val share: String,
@@ -200,6 +223,56 @@ val EnStrings = AppStrings(
     noticeLegal = "2) LEGAL NOTICE: The use of ClearPDF, and/or Warehouse_Master, and/or ClearBudget, and/or SERA Backup apps, and/or web-based noanchors.org utility is the user's responsibility, and used at user's own risk and responsibility. Once any-and-all noanchors.org utilities are used it is recommended that all materials utilized in using any-and-all noanchors.org apps/web-based free utilities be stored in your own device. Website noanchors.org and/or its owner do not save any user's data, track, or maintain any records of usage. Website noanchors.org, AND/OR its owner, AND/OR any of its apps/utilities refuse any and all fiscal, and/or judicial, and/or civil responsibility and/or liability that may arise from the use of any-and-all of noanchors.org free utilities and/or apps.",
     noticeAccept = "I Understand & Accept — Enter ClearPDF",
 
+    guideShow = "Show Steps ▼",
+    guideHide = "Hide ▲",
+    guideTipLabel = "💡 Tip",
+    guideSignTitle = "📖 Sign & Legal Seal — Steps",
+    guideSignSteps = listOf(
+        "Tap 'Open PDF' (enter password if encrypted).",
+        "Draw your signature in the large white pad below.",
+        "Tap the PDF preview where you want the signature and adjust size with the width slider.",
+        "Optional: Turn on 'Password-Secured Legal PDF', enter your Full Legal Name, attach your Photo ID, and issue an AES-256 open password.",
+        "Tap Save to export your signed PDF locally."
+    ),
+    guideSignTip = "Share the Document Password + Key Fingerprint over a separate channel (SMS, call, or in person).",
+    guideOrgTitle = "📖 Organize & Merge — Steps",
+    guideOrgSteps = listOf(
+        "Tap '+ Add PDFs' to pick one or more PDF files.",
+        "Reorder, rotate 90°, delete unwanted pages, or check pages to extract.",
+        "Keep 'Strip hidden metadata' enabled for privacy.",
+        "Tap 'Export All' or 'Extract' to save your new PDF."
+    ),
+    guideOrgTip = "Everything runs 100% locally on your phone with zero internet permission.",
+    guideRedTitle = "📖 True Pixel-Burn Redact — Steps",
+    guideRedSteps = listOf(
+        "Tap 'Open PDF' to load the document.",
+        "Drag your finger across any SSN, account number, or address to draw a black redaction box.",
+        "Use 'Undo' or 'Clear' if needed, then tap 'Export' to burn solid black pixels at 200 DPI."
+    ),
+    guideRedTip = "Redacted text is physically destroyed in pixels so it can never be copy-pasted back out.",
+    guideCleanTitle = "📖 Compress & Clean — Steps",
+    guideCleanSteps = listOf(
+        "Tap 'Open PDF' to inspect hidden metadata and file size.",
+        "Choose 'Strip Metadata Only' (ZERO quality loss — best for typed legal contracts so fine print stays razor-sharp at any zoom).",
+        "Or choose Light/Balanced compression only for heavy scanned PDFs (compression is one-way and cannot be restored to original sharpness when zoomed in).",
+        "Tap Save with a new filename so you keep your original uncompressed PDF."
+    ),
+    guideCleanTip = "Keep your original PDF saved on your device. Use Lossless Strip for contracts; save compression for big scans.",
+    guideScanTitle = "📖 Scan / Photos to PDF — Steps",
+    guideScanSteps = listOf(
+        "Capture document pages with your camera or pick photos from your gallery.",
+        "Choose Document B&W (sharp whitened paper), Grayscale, or Original Color.",
+        "Tap 'Build PDF' to save your multi-page PDF."
+    ),
+    guideScanTip = "You can open your new scan right away in the Sign tab to sign and password-lock it.",
+    guideVerifyTitle = "📖 Verify & Security — Steps",
+    guideVerifySteps = listOf(
+        "Tap 'Open PDF to Verify' and enter its Document Password if locked.",
+        "Confirm green 'VERIFIED & INTACT' plus each signer's Photo ID and Key Fingerprint.",
+        "Scroll down to copy/rotate your local Signer Key or AES-256 password-lock any ordinary PDF."
+    ),
+    guideVerifyTip = "Your ECDSA P-256 Signer Key never leaves your phone.",
+
     viewPdf = "View PDF",
     share = "Share",
     openPdf = "Open PDF",
@@ -368,6 +441,56 @@ val EsStrings = AppStrings(
     noticePrivacy = "1) AVISO DE PRIVACIDAD: Este sitio/utilidad/app NO mantiene NINGÚN registro de direcciones IP, documentos firmados, cookies ni ninguna otra utilidad de rastreo/cookies/píxeles.",
     noticeLegal = "2) AVISO LEGAL: El uso de las aplicaciones ClearPDF, y/o Warehouse_Master, y/o ClearBudget, y/o SERA Backup, y/o de cualquier utilidad web de noanchors.org es responsabilidad exclusiva del usuario, y se utiliza bajo el propio riesgo y responsabilidad del usuario. Una vez utilizadas todas y cada una de las utilidades de noanchors.org, se recomienda que todos los materiales empleados al usar cualquiera de las apps o utilidades web gratuitas de noanchors.org se guarden en su propio dispositivo. El sitio web noanchors.org y/o su propietario no guardan ningún dato del usuario, ni rastrean ni mantienen ningún registro de uso. El sitio web noanchors.org, Y/O su propietario, Y/O cualquiera de sus apps/utilidades rechazan toda responsabilidad y/o obligación fiscal, y/o judicial, y/o civil que pudiera derivarse del uso de cualquiera de las utilidades y/o apps gratuitas de noanchors.org.",
     noticeAccept = "Entendido y Acepto — Entrar a ClearPDF",
+
+    guideShow = "Ver Pasos ▼",
+    guideHide = "Ocultar ▲",
+    guideTipLabel = "💡 Consejo",
+    guideSignTitle = "📖 Firmar y Sello Legal — Pasos",
+    guideSignSteps = listOf(
+        "Pulsa 'Abrir PDF' (ingresa la contraseña si está cifrado).",
+        "Dibuja tu firma en el recuadro blanco grande de abajo.",
+        "Toca la vista previa del PDF donde quieres colocar la firma y ajusta el tamaño con el control de ancho.",
+        "Opcional: Activa 'PDF Legal con Contraseña', escribe tu Nombre Legal Completo, adjunta tu Foto ID y genera una clave AES-256.",
+        "Pulsa Guardar para exportar tu PDF firmado localmente."
+    ),
+    guideSignTip = "Comparte la Contraseña + Huella de Clave por otro canal (SMS, llamada o en persona).",
+    guideOrgTitle = "📖 Organizar y Unir — Pasos",
+    guideOrgSteps = listOf(
+        "Pulsa '+ Agregar PDFs' para elegir uno o más archivos PDF.",
+        "Reordena, rota 90°, borra páginas sobrantes o marca páginas para extraer.",
+        "Mantén activado 'Eliminar metadatos ocultos' para mayor privacidad.",
+        "Pulsa 'Exportar Todo' o 'Extraer' para guardar tu nuevo PDF."
+    ),
+    guideOrgTip = "Todo funciona 100% local en tu teléfono sin permiso de internet.",
+    guideRedTitle = "📖 Censura Real — Pasos",
+    guideRedSteps = listOf(
+        "Pulsa 'Abrir PDF' para cargar el documento.",
+        "Arrastra el dedo sobre DNI, cuentas bancarias o direcciones para dibujar un recuadro negro.",
+        "Usa 'Deshacer' o 'Limpiar' si hace falta y pulsa 'Exportar' para quemar píxeles negros a 200 DPI."
+    ),
+    guideRedTip = "El texto censurado se destruye físicamente en píxeles para que nadie pueda copiarlo.",
+    guideCleanTitle = "📖 Comprimir y Limpiar — Pasos",
+    guideCleanSteps = listOf(
+        "Pulsa 'Abrir PDF' para revisar metadatos ocultos y tamaño.",
+        "Elige 'Solo Limpiar Metadatos' (CERO pérdida de calidad — ideal para contratos escritos para que la letra pequeña siga nítida al ampliar).",
+        "O elige compresión Ligera/Equilibrada solo para escaneos pesados (la compresión es irreversible y no recupera la nitidez original al hacer zoom).",
+        "Pulsa Guardar con un nombre nuevo para conservar siempre tu PDF original."
+    ),
+    guideCleanTip = "Guarda siempre tu PDF original en tu dispositivo. Usa Sin Pérdida para contratos; compresión solo para escaneos grandes.",
+    guideScanTitle = "📖 Escanear / Fotos a PDF — Pasos",
+    guideScanSteps = listOf(
+        "Captura páginas con la cámara o elige fotos de tu galería.",
+        "Elige Documento B/N (papel blanco y texto nítido), Escala de Grises o Color Original.",
+        "Pulsa 'Crear PDF' para guardar tu PDF multipágina."
+    ),
+    guideScanTip = "Puedes abrir tu escaneo al instante en la pestaña Firmar para firmarlo y protegerlo.",
+    guideVerifyTitle = "📖 Verificar y Seguridad — Pasos",
+    guideVerifySteps = listOf(
+        "Pulsa 'Abrir PDF para Verificar' e ingresa la Contraseña del Documento si está cifrado.",
+        "Confirma 'VERIFICADO E INTACTO' en verde junto con la Foto ID y Huella de Clave de cada firmante.",
+        "Baja para copiar/rotar tu Clave local o proteger con contraseña AES-256 cualquier PDF normal."
+    ),
+    guideVerifyTip = "Tu Clave ECDSA P-256 de Firmante nunca sale de tu teléfono.",
 
     viewPdf = "Ver PDF",
     share = "Compartir",

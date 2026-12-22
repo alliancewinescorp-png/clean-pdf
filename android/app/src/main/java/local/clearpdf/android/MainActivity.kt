@@ -25,12 +25,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -389,14 +391,76 @@ private fun ClearPdfAndroidApp() {
                 }
             }
         ) { padding ->
-            Box(modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
-                when (activeTab) {
-                    ToolTab.ORGANIZE -> OrganizeScreen()
-                    ToolTab.REDACT -> RedactScreen()
-                    ToolTab.SIGN -> SignScreen()
-                    ToolTab.COMPRESS -> CompressCleanScreen()
-                    ToolTab.SCAN -> ScanScreen()
-                    ToolTab.VERIFY -> VerifySecurityScreen()
+            var guideExpanded by remember(activeTab) { mutableStateOf(true) }
+            val (gTitle, gSteps, gTip) = when (activeTab) {
+                ToolTab.SIGN -> Triple(s.guideSignTitle, s.guideSignSteps, s.guideSignTip)
+                ToolTab.ORGANIZE -> Triple(s.guideOrgTitle, s.guideOrgSteps, s.guideOrgTip)
+                ToolTab.REDACT -> Triple(s.guideRedTitle, s.guideRedSteps, s.guideRedTip)
+                ToolTab.COMPRESS -> Triple(s.guideCleanTitle, s.guideCleanSteps, s.guideCleanTip)
+                ToolTab.SCAN -> Triple(s.guideScanTitle, s.guideScanSteps, s.guideScanTip)
+                ToolTab.VERIFY -> Triple(s.guideVerifyTitle, s.guideVerifySteps, s.guideVerifyTip)
+            }
+            Column(modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
+                // Top-Bottom Step-by-Step Guide Panel (auto-opens for every tab)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = SlateSurface),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(gTitle, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = EmeraldAccent)
+                            TextButton(
+                                onClick = { guideExpanded = !guideExpanded },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    if (guideExpanded) s.guideHide else s.guideShow,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF94A3B8),
+                                )
+                            }
+                        }
+                        if (guideExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 185.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                gSteps.forEachIndexed { i, step ->
+                                    Text(
+                                        "${i + 1}. $step",
+                                        fontSize = 12.sp,
+                                        color = Color(0xFFE2E8F0),
+                                        lineHeight = 16.sp,
+                                    )
+                                }
+                                Text(
+                                    "${s.guideTipLabel}: $gTip",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFFDE68A),
+                                    lineHeight = 15.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (activeTab) {
+                        ToolTab.ORGANIZE -> OrganizeScreen()
+                        ToolTab.REDACT -> RedactScreen()
+                        ToolTab.SIGN -> SignScreen()
+                        ToolTab.COMPRESS -> CompressCleanScreen()
+                        ToolTab.SCAN -> ScanScreen()
+                        ToolTab.VERIFY -> VerifySecurityScreen()
+                    }
                 }
             }
         }
