@@ -154,8 +154,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "red_saved": "Saved {name} with {total} permanent redaction(s).",
         "red_failed": "Redaction Failed",
 
-        # Tab 3: Sign & Legal Seal
-        "sign_hint": "Click & drag placed signatures/text on the page",
+        # Tab 1: Sign & Legal Seal
+        "sign_hint": "Scroll PDF · Drag sig to move · Drag green corner to resize",
         "sign_draw_heading": "Draw Signature",
         "sign_ink": "Ink:",
         "ink_black": "Black",
@@ -480,8 +480,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "red_saved": "Guardado {name} con {total} censura(s) permanente(s).",
         "red_failed": "Error al Censurar",
 
-        # Tab 3: Sign & Legal Seal
-        "sign_hint": "Haz clic y arrastra las firmas o textos sobre la página",
+        # Tab 1: Sign & Legal Seal
+        "sign_hint": "Desplaza PDF · Arrastra firma para mover · Esquina verde para tamaño",
         "sign_draw_heading": "Dibujar Firma",
         "sign_ink": "Tinta:",
         "ink_black": "Negra",

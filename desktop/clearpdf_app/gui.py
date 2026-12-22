@@ -273,9 +273,9 @@ class ClearPdfDesktopApp:
         self.scan_tab = ScanToPdfTab(self.notebook)
         self.verify_tab = VerifySecurityTab(self.notebook)
 
+        self.notebook.add(self.sign_tab, text=tr("tab_sign"))
         self.notebook.add(self.organize_tab, text=tr("tab_organize"))
         self.notebook.add(self.redact_tab, text=tr("tab_redact"))
-        self.notebook.add(self.sign_tab, text=tr("tab_sign"))
         self.notebook.add(self.compress_tab, text=tr("tab_compress"))
         self.notebook.add(self.scan_tab, text=tr("tab_scan"))
         self.notebook.add(self.verify_tab, text=tr("tab_verify"))
@@ -976,9 +976,13 @@ class SignFillTab(ttk.Frame):
         self._sig_has_ink = False
 
         self._page_photo: ImageTk.PhotoImage | None = None
+        self._cached_page_key: tuple | None = None
+        self._cached_page_img: Image.Image | None = None
         self._overlay_photos: list[ImageTk.PhotoImage] = []
         self._img_size = (1, 1)
         self._drag_offset: tuple[float, float] | None = None
+        self._drag_mode: str | None = None
+        self._resize_ratio: float = 0.28
 
         self._build_ui()
 
@@ -1048,11 +1052,21 @@ class SignFillTab(ttk.Frame):
             pady=5,
         )
 
-        self.canvas = tk.Canvas(left, bg="#070b14", highlightthickness=1, highlightbackground=BORDER)
-        self.canvas.pack(fill="both", expand=True)
+        self._pdf_wrap = tk.Frame(left, bg=SURFACE)
+        self._pdf_wrap.pack(fill="both", expand=True)
+
+        self.canvas = tk.Canvas(self._pdf_wrap, bg="#070b14", highlightthickness=1, highlightbackground=BORDER)
+        pdf_vsb = ttk.Scrollbar(self._pdf_wrap, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=pdf_vsb.set)
+        pdf_vsb.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+
         self.canvas.bind("<ButtonPress-1>", self._canvas_down)
         self.canvas.bind("<B1-Motion>", self._canvas_drag)
         self.canvas.bind("<ButtonRelease-1>", self._canvas_up)
+        self.canvas.bind("<Motion>", self._canvas_hover)
+        self.canvas.bind("<MouseWheel>", self._on_pdf_wheel)
+        self.canvas.bind("<Configure>", self._on_pdf_resize)
 
         right_outer = tk.Frame(body, bg=SURFACE, width=380)
         right_outer.pack(side="right", fill="y", padx=(10, 0))
@@ -1094,8 +1108,8 @@ class SignFillTab(ttk.Frame):
         tk.Label(right, text=tr("sign_item_size"), bg=SURFACE, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         self.size_scale = tk.Scale(
             right,
-            from_=10,
-            to=65,
+            from_=5,
+            to=75,
             orient="horizontal",
             bg=SURFACE,
             fg=FG,
@@ -1103,7 +1117,7 @@ class SignFillTab(ttk.Frame):
             highlightthickness=0,
             command=self._resize_active,
         )
-        self.size_scale.set(30)
+        self.size_scale.set(22)
         self.size_scale.pack(fill="x", pady=(0, 6))
 
         ttk.Button(right, text=tr("sign_delete_item"), style="Danger.TButton", command=self._delete_active).pack(fill="x", pady=(0, 10))
@@ -1321,7 +1335,7 @@ class SignFillTab(ttk.Frame):
                         bg="#064e3b",
                         fg="#a7f3d0",
                     )
-                    self.verify_banner.pack(fill="x", pady=(0, 6), before=self.canvas)
+                    self.verify_banner.pack(fill="x", pady=(0, 6), before=self._pdf_wrap)
                     self.signer_role_var.set(tr("role_recipient"))
                     if not self.legal_mode_var.get():
                         self.legal_mode_var.set(True)
@@ -1332,7 +1346,7 @@ class SignFillTab(ttk.Frame):
                         bg="#7f1d1d",
                         fg="#fecaca",
                     )
-                    self.verify_banner.pack(fill="x", pady=(0, 6), before=self.canvas)
+                    self.verify_banner.pack(fill="x", pady=(0, 6), before=self._pdf_wrap)
             except Exception:
                 pass
 
@@ -1371,21 +1385,23 @@ class SignFillTab(ttk.Frame):
         pw, ph = self._img_size
         page_aspect = (pw / max(1, ph)) if pw > 1 and ph > 1 else 0.77
         sig_aspect = cropped.height / max(1, cropped.width)
-        width_norm = 0.34
-        height_norm = max(0.045, min(0.24, width_norm * page_aspect * sig_aspect))
+        width_norm = 0.22
+        height_norm = max(0.03, min(0.20, width_norm * page_aspect * sig_aspect))
 
+        # Place in the currently scrolled viewport area so the user sees it immediately
+        vis_y = self._visible_center_y()
         ann = PageAnnotation(
             page_number=self.page_num,
             kind="signature",
             x=0.28,
-            y=0.72,
+            y=max(0.02, min(1.0 - height_norm - 0.02, vis_y - height_norm / 2)),
             width=width_norm,
             height=height_norm,
             image=cropped,
         )
         self.annotations.append(ann)
         self.active_idx = len(self.annotations) - 1
-        self.size_scale.set(34)
+        self.size_scale.set(int(round(width_norm * 100)))
         self._render_current()
 
     def _place_typed_sig(self) -> None:
@@ -1396,18 +1412,19 @@ class SignFillTab(ttk.Frame):
         if not name:
             return
         img = render_typed_signature(name, color=self.ink_color)
+        vis_y = self._visible_center_y()
         ann = PageAnnotation(
             page_number=self.page_num,
             kind="signature",
-            x=0.30,
-            y=0.72,
-            width=0.34,
-            height=0.095,
+            x=0.28,
+            y=max(0.02, min(0.90, vis_y - 0.035)),
+            width=0.24,
+            height=0.068,
             image=img,
         )
         self.annotations.append(ann)
         self.active_idx = len(self.annotations) - 1
-        self.size_scale.set(34)
+        self.size_scale.set(24)
         self._render_current()
 
     def _place_text(self, custom: str | None = None) -> None:
@@ -1442,56 +1459,135 @@ class SignFillTab(ttk.Frame):
         if not self.pdf_path:
             return
         self.page_lbl.config(text=tr("page_of", cur=self.page_num, total=self.num_pages))
-        img = render_page_image(self.pdf_path, self.page_num - 1, dpi=140, password=self.pdf_password)
         self.canvas.update_idletasks()
-        cw = max(500, self.canvas.winfo_width() - 16)
-        ch = max(520, self.canvas.winfo_height() - 16)
-        fitted, _ = _fit_image(img, cw, ch)
-        self._img_size = fitted.size
-        self._page_photo = ImageTk.PhotoImage(fitted)
+        cw = max(540, self.canvas.winfo_width() - 12)
+        cache_key = (self.pdf_path, self.page_num, self.pdf_password, cw)
+        if self._cached_page_key != cache_key or self._cached_page_img is None:
+            raw_img = render_page_image(self.pdf_path, self.page_num - 1, dpi=150, password=self.pdf_password)
+            scale = cw / max(1, raw_img.width)
+            target_h = max(1, int(round(raw_img.height * scale)))
+            fitted = raw_img.resize((cw, target_h), Image.Resampling.LANCZOS)
+            self._cached_page_key = cache_key
+            self._cached_page_img = fitted
+            self._page_photo = ImageTk.PhotoImage(fitted)
+            self._img_size = fitted.size
 
+        w, h = self._img_size
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, anchor="nw", image=self._page_photo)
+        self.canvas.configure(scrollregion=(0, 0, w, h))
         self._overlay_photos = []
-        w, h = self._img_size
 
         for idx, ann in enumerate(self.annotations):
             if ann.page_number != self.page_num:
                 continue
             x0, y0 = ann.x * w, ann.y * h
             bw, bh = max(18, int(ann.width * w)), max(14, int(ann.height * h))
-            outline = "#34d399" if idx == self.active_idx else "#64748b"
+            is_active = idx == self.active_idx
+            outline = "#34d399" if is_active else "#64748b"
 
             if ann.kind == "signature" and ann.image is not None:
                 preview = ann.image.resize((bw, bh), Image.Resampling.LANCZOS)
                 ph = ImageTk.PhotoImage(preview)
                 self._overlay_photos.append(ph)
                 self.canvas.create_image(x0, y0, anchor="nw", image=ph)
-                self.canvas.create_rectangle(x0, y0, x0 + bw, y0 + bh, outline=outline, width=2 if idx == self.active_idx else 1, dash=(3, 2))
+                self.canvas.create_rectangle(x0, y0, x0 + bw, y0 + bh, outline=outline, width=2 if is_active else 1, dash=(3, 2))
+                if is_active:
+                    hs = 11
+                    self.canvas.create_rectangle(
+                        x0 + bw - hs, y0 + bh - hs, x0 + bw + 2, y0 + bh + 2,
+                        fill="#10b981", outline="#052e16", width=1,
+                    )
             else:
+                tb_h = max(24, ann.font_size + 10)
                 self.canvas.create_text(x0 + 3, y0 + 2, anchor="nw", text=ann.text, fill=ann.color, font=("Segoe UI", max(8, ann.font_size)))
-                self.canvas.create_rectangle(x0, y0, x0 + bw, y0 + max(24, ann.font_size + 10), outline=outline, width=2 if idx == self.active_idx else 1, dash=(3, 2))
+                self.canvas.create_rectangle(x0, y0, x0 + bw, y0 + tb_h, outline=outline, width=2 if is_active else 1, dash=(3, 2))
+                if is_active:
+                    hs = 10
+                    self.canvas.create_rectangle(
+                        x0 + bw - hs, y0 + tb_h - hs, x0 + bw + 2, y0 + tb_h + 2,
+                        fill="#10b981", outline="#052e16", width=1,
+                    )
+
+    def _visible_center_y(self) -> float:
+        w, h = self._img_size
+        if h <= 1:
+            return 0.50
+        vh = max(1, self.canvas.winfo_height())
+        cy = self.canvas.canvasy(vh // 2)
+        return max(0.05, min(0.92, cy / h))
+
+    def _on_pdf_wheel(self, event: tk.Event) -> None:
+        if not self.pdf_path:
+            return
+        delta = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(delta * 3, "units")
+
+    def _on_pdf_resize(self, _event: tk.Event) -> None:
+        if self.pdf_path:
+            self._render_current()
+
+    def _hit_resize_handle(self, a: PageAnnotation, cx: float, cy: float, w: int, h: int) -> bool:
+        x0, y0 = a.x * w, a.y * h
+        bw = max(18, int(a.width * w))
+        bh = max(14, int(a.height * h)) if a.kind == "signature" else max(24, a.font_size + 10)
+        return (x0 + bw - 14 <= cx <= x0 + bw + 8) and (y0 + bh - 14 <= cy <= y0 + bh + 8)
+
+    def _canvas_hover(self, event: tk.Event) -> None:
+        if not self.pdf_path:
+            return
+        w, h = self._img_size
+        cx = self.canvas.canvasx(event.x)
+        cy = self.canvas.canvasy(event.y)
+        if self.active_idx is not None and 0 <= self.active_idx < len(self.annotations):
+            act = self.annotations[self.active_idx]
+            if act.page_number == self.page_num and self._hit_resize_handle(act, cx, cy, w, h):
+                self.canvas.configure(cursor="size_nw_se")
+                return
+        nx, ny = cx / max(1, w), cy / max(1, h)
+        for a in reversed(self.annotations):
+            if a.page_number != self.page_num:
+                continue
+            ah = a.height if a.kind == "signature" else max(0.04, (a.font_size + 12) / max(1, h))
+            if a.x <= nx <= a.x + a.width and a.y <= ny <= a.y + ah:
+                self.canvas.configure(cursor="fleur")
+                return
+        self.canvas.configure(cursor="")
 
     def _canvas_down(self, event: tk.Event) -> None:
         if not self.pdf_path:
             return
         w, h = self._img_size
-        nx, ny = event.x / w, event.y / h
+        cx = self.canvas.canvasx(event.x)
+        cy = self.canvas.canvasy(event.y)
+        nx, ny = cx / max(1, w), cy / max(1, h)
+
+        # Check active item's bottom-right resize handle first
+        if self.active_idx is not None and 0 <= self.active_idx < len(self.annotations):
+            act = self.annotations[self.active_idx]
+            if act.page_number == self.page_num and self._hit_resize_handle(act, cx, cy, w, h):
+                self._drag_mode = "resize"
+                self._resize_ratio = act.height / max(0.01, act.width)
+                self._drag_offset = (nx, ny)
+                return
+
         hit: int | None = None
         for idx in range(len(self.annotations) - 1, -1, -1):
             a = self.annotations[idx]
             if a.page_number != self.page_num:
                 continue
-            ah = a.height if a.kind == "signature" else max(0.05, (a.font_size + 12) / h)
+            ah = a.height if a.kind == "signature" else max(0.04, (a.font_size + 12) / max(1, h))
             if a.x <= nx <= a.x + a.width and a.y <= ny <= a.y + ah:
                 hit = idx
                 break
         self.active_idx = hit
         if hit is not None:
             a = self.annotations[hit]
+            self._drag_mode = "move"
             self._drag_offset = (nx - a.x, ny - a.y)
-            self.size_scale.set(int(a.width * 100) if a.kind == "signature" else a.font_size)
+            self.size_scale.set(int(round(a.width * 100)) if a.kind == "signature" else a.font_size)
         else:
+            self._drag_mode = None
             self._drag_offset = None
         self._render_current()
 
@@ -1499,14 +1595,32 @@ class SignFillTab(ttk.Frame):
         if self.active_idx is None or self._drag_offset is None:
             return
         w, h = self._img_size
+        cx = self.canvas.canvasx(event.x)
+        cy = self.canvas.canvasy(event.y)
+        nx_raw, ny_raw = cx / max(1, w), cy / max(1, h)
         a = self.annotations[self.active_idx]
-        nx = max(0.0, min(1.0 - a.width, event.x / w - self._drag_offset[0]))
-        ny = max(0.0, min(0.95, event.y / h - self._drag_offset[1]))
+
+        if self._drag_mode == "resize":
+            new_w = max(0.05, min(0.85, nx_raw - a.x))
+            if a.kind == "signature":
+                a.width = new_w
+                a.height = max(0.02, min(0.35, new_w * self._resize_ratio))
+                self.size_scale.set(int(round(a.width * 100)))
+            else:
+                a.width = new_w
+                a.font_size = max(8, min(42, int(round((ny_raw - a.y) * h - 10))))
+                self.size_scale.set(a.font_size)
+            self._render_current()
+            return
+
+        nx = max(0.0, min(1.0 - a.width, nx_raw - self._drag_offset[0]))
+        ny = max(0.0, min(0.96, ny_raw - self._drag_offset[1]))
         a.x, a.y = nx, ny
         self._render_current()
 
     def _canvas_up(self, _event: tk.Event) -> None:
         self._drag_offset = None
+        self._drag_mode = None
 
     def _resize_active(self, val_str: str) -> None:
         if self.active_idx is None or not (0 <= self.active_idx < len(self.annotations)):
@@ -1515,8 +1629,8 @@ class SignFillTab(ttk.Frame):
         a = self.annotations[self.active_idx]
         if a.kind == "signature":
             ratio = a.height / max(0.01, a.width)
-            a.width = val / 100.0
-            a.height = max(0.03, min(0.35, a.width * ratio))
+            a.width = max(0.05, val / 100.0)
+            a.height = max(0.02, min(0.35, a.width * ratio))
         else:
             a.font_size = max(8, min(42, val))
         self._render_current()

@@ -316,7 +316,7 @@ private fun SavedPdfBar(uri: Uri?) {
 @Composable
 private fun ClearPdfAndroidApp() {
     val ctx = LocalContext.current
-    var activeTab by remember { mutableStateOf(ToolTab.ORGANIZE) }
+    var activeTab by remember { mutableStateOf(ToolTab.SIGN) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var acceptedNotice by remember { mutableStateOf(false) }
     var language by remember { mutableStateOf(LanguagePrefs.load(ctx)) }
@@ -362,7 +362,7 @@ private fun ClearPdfAndroidApp() {
             },
             bottomBar = {
                 NavigationBar(containerColor = SlateSurface) {
-                    val navTabs = listOf(ToolTab.ORGANIZE, ToolTab.REDACT, ToolTab.SIGN, ToolTab.COMPRESS, ToolTab.SCAN)
+                    val navTabs = listOf(ToolTab.SIGN, ToolTab.ORGANIZE, ToolTab.REDACT, ToolTab.COMPRESS, ToolTab.SCAN)
                     val icons = mapOf(
                         ToolTab.ORGANIZE to Icons.Default.Layers,
                         ToolTab.REDACT to Icons.Default.VisibilityOff,
@@ -777,7 +777,7 @@ private fun SignScreen() {
     var previewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var posX by remember { mutableFloatStateOf(0.28f) }
     var posY by remember { mutableFloatStateOf(0.72f) }
-    var sigWidth by remember { mutableFloatStateOf(0.35f) }
+    var sigWidth by remember { mutableFloatStateOf(0.24f) }
     var extraText by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
     var status by remember { mutableStateOf<String?>(null) }
     var lastSavedUri by remember { mutableStateOf<Uri?>(null) }
@@ -1141,7 +1141,7 @@ private fun SignScreen() {
 
         Spacer(Modifier.height(8.dp))
         Text(s.signWidthLabel((sigWidth * 100).toInt()), fontSize = 12.sp)
-        Slider(value = sigWidth, onValueChange = { sigWidth = it }, valueRange = 0.15f..0.65f)
+        Slider(value = sigWidth, onValueChange = { sigWidth = it }, valueRange = 0.06f..0.65f)
         Text(s.signFineTuneLabel((posX * 100).toInt(), (posY * 100).toInt()), fontSize = 12.sp)
         Slider(value = posX, onValueChange = { posX = it }, valueRange = 0.02f..0.75f)
         Slider(value = posY, onValueChange = { posY = it }, valueRange = 0.02f..0.86f)

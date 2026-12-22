@@ -310,7 +310,19 @@
     }
     .ann-item.active {
       border: 2px dashed #34d399;
-      background: rgba(16, 185, 129, 0.08);
+      background: rgba(16, 185, 129, 0.06);
+    }
+    .ann-resize-handle {
+      position: absolute;
+      right: -6px;
+      bottom: -6px;
+      width: 14px;
+      height: 14px;
+      background: #10b981;
+      border: 2px solid #052e16;
+      border-radius: 3px;
+      cursor: nwse-resize;
+      touch-action: none;
     }
     .ann-item img { width: 100%; height: 100%; display: block; pointer-events: none; }
     .ann-text {
@@ -535,7 +547,7 @@
 
           <div class="field">
             <label for="size-slider" id="size-label">Selected Item Size</label>
-            <input type="range" id="size-slider" min="10" max="65" value="32" />
+            <input type="range" id="size-slider" min="5" max="75" value="22" />
           </div>
           <button type="button" class="btn btn-danger btn-sm btn-block" id="btn-delete-item">Delete Selected Item</button>
         </div>
